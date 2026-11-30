@@ -253,12 +253,17 @@ if engine == "pg":
         times = times[5:]
         print(f"{name:26s} {min(times):8.2f} {pct(times,50):8.2f} {pct(times,95):8.2f} {max(times):8.2f}")
 else:
+    client = subprocess.check_output(
+        ["docker", "exec", container, "sh", "-c", "command -v obclient >/dev/null 2>&1 && echo obclient || echo mysql"],
+        text=True,
+    ).strip() or "mysql"
     for name, sql in queries.items():
         one_line = " ".join(sql.split())
-        cmd = ["docker", "exec", "-i", container, "obclient", "-h127.0.0.1", "-P2881", f"-u{user}"]
+        cmd = ["docker", "exec", "-i"]
         if password:
-            cmd.append(f"-p{password}")
-        cmd.extend(["-D", db, "--default-character-set=utf8mb4", "--unbuffered", "-N", "-s", "-r"])
+            cmd.extend(["-e", f"MYSQL_PWD={password}"])
+        cmd.extend([container, client, "-h127.0.0.1", "-P2881", f"-u{user}",
+                    "-D", db, "--default-character-set=utf8mb4", "--unbuffered", "-N", "-s", "-r"])
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         times = []
         for i in range(iterations + 5):

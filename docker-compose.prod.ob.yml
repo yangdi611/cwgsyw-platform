@@ -1,27 +1,26 @@
-# UAT/生产环境 OceanBase 开源版（CE 4.3.5 LTS，MySQL 模式）割接编排
-# 宿主机硬性要求：内存 >= 8 GB（建议 16 GB），CPU >= 2 核
+# UAT/生产环境 OceanBase 官方轻量单机版（seekdb 1.4.0，Apache-2.0，MySQL 兼容模式）割接编排
+# 宿主机内存要求：>= 2 GB（推荐 4 GB；实测全套 161 表 + Flowable 8.0.0 常驻约 400 MiB）
 # 回滚保障：本文件独立于原 docker-compose.prod.yml，割接窗口内及 7 天观察期内原 ./data/postgres 封存不动。
 # 割接启动：docker compose -f docker-compose.prod.ob.yml up -d
 # 5分钟回退：docker compose -f docker-compose.prod.ob.yml stop backend && docker compose -f docker-compose.prod.yml up -d backend
 services:
   oceanbase:
-    image: oceanbase/oceanbase-ce:4.3.5-lts
+    image: oceanbase/seekdb:1.4.0-100000172026082615
     environment:
-      MODE: mini
-      OB_TENANT_NAME: ${OB_TENANT_NAME:-cwgsyw}
-      OB_ROOT_PASSWORD: ${OB_ROOT_PASSWORD:-}
-      OB_MEMORY_LIMIT: ${OB_MEMORY_LIMIT:-6G}
-      OB_SYSTEM_MEMORY: ${OB_SYSTEM_MEMORY:-1G}
-      OB_DATAFILE_SIZE: ${OB_DATAFILE_SIZE:-10G}
-      OB_LOG_DISK_SIZE: ${OB_LOG_DISK_SIZE:-10G}
+      ROOT_PASSWORD: ${OB_PASSWORD:-}
+      SEEKDB_DATABASE: ${OB_DB:-cwgsyw_platform}
+      MEMORY_LIMIT: ${OB_MEMORY_LIMIT:-2G}
+      DATAFILE_SIZE: ${OB_DATAFILE_SIZE:-2G}
+      DATAFILE_MAXSIZE: ${OB_DATAFILE_MAXSIZE:-20G}
+      LOG_DISK_SIZE: ${OB_LOG_DISK_SIZE:-2G}
     volumes:
-      - ./data/oceanbase:/root/ob
+      - ./data/seekdb:/var/lib/seekdb
     healthcheck:
-      test: ["CMD-SHELL", "obclient -h127.0.0.1 -P2881 -uroot@${OB_TENANT_NAME:-cwgsyw} -e 'SELECT 1' >/dev/null 2>&1"]
-      interval: 15s
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$ROOT_PASSWORD" mysql -h127.0.0.1 -P2881 -uroot -e "SELECT 1" >/dev/null 2>&1']
+      interval: 10s
       timeout: 5s
-      retries: 20
-      start_period: 60s
+      retries: 15
+      start_period: 15s
     restart: unless-stopped
 
   redis:
@@ -51,7 +50,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: ob
       SPRING_DATASOURCE_URL: jdbc:mysql://oceanbase:2881/${OB_DB:-cwgsyw_platform}?useSSL=false&allowPublicKeyRetrieval=true&useUnicode=true&characterEncoding=utf-8&serverTimezone=UTC&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&nullCatalogMeansCurrent=true&createDatabaseIfNotExist=true
-      SPRING_DATASOURCE_USERNAME: ${OB_USER:-root@cwgsyw}
+      SPRING_DATASOURCE_USERNAME: ${OB_USER:-root}
       SPRING_DATASOURCE_PASSWORD: ${OB_PASSWORD:-}
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PASSWORD: ${REDIS_PASSWORD}
