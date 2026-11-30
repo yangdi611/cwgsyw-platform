@@ -1,27 +1,18 @@
 package com.cwgsyw.platform.module.cmdb.spatial;
 
-import org.flywaydb.core.Flyway;
+import com.cwgsyw.platform.support.OceanBaseTestSupport;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** PostgreSQL contract checks for V110; existing CMDB tables are only seeded, never altered by this test. */
-@Testcontainers
+/** OceanBase CE contract checks for spatial layout tables, virtual unique indexes, UUID CHAR(36), and FK protection. */
 class SpatialLayoutMigrationIntegrationTest {
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
-            .withDatabaseName("spatial_layout")
-            .withUsername("spatial")
-            .withPassword("spatial");
-
+    private static String dbName;
     private static JdbcTemplate jdbc;
     private static long roomId;
     private static long rackId;
@@ -30,61 +21,63 @@ class SpatialLayoutMigrationIntegrationTest {
 
     @BeforeAll
     static void migrateAndSeedCmdbFacts() {
-        var dataSource = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-        jdbc = new JdbcTemplate(dataSource);
-        Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").validateOnMigrate(true).load().migrate();
-        roomId = jdbc.queryForObject("""
+        dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_spatial_mig");
+        jdbc = new JdbcTemplate(OceanBaseTestSupport.dataSource(dbName));
+        roomId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO ci_instance (tenant_id, model_id, name, status, attrs, is_deleted)
-            VALUES ('spatial-test', 'idc_room', '308机房', 'online', '{}'::jsonb, FALSE) RETURNING id
-            """, Long.class);
-        rackId = jdbc.queryForObject("""
+            VALUES ('spatial-test', 'idc_room', '308机房', 'online', '{}', 0)
+            """);
+        rackId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO ci_instance (tenant_id, model_id, name, status, attrs, is_deleted)
-            VALUES ('spatial-test', 'rack', 'F-01机柜', 'online', '{"rack_height_u":42}'::jsonb, FALSE) RETURNING id
-            """, Long.class);
+            VALUES ('spatial-test', 'rack', 'F-01机柜', 'online', '{"rack_height_u":42}', 0)
+            """);
         jdbc.update("""
             INSERT INTO ci_instance_rel (tenant_id, src_id, dst_id, def_id, metadata, is_deleted)
-            VALUES ('spatial-test', ?, ?, 'room_contains_rack', '{}'::jsonb, FALSE)
+            VALUES ('spatial-test', ?, ?, 'room_contains_rack', '{}', 0)
             """, roomId, rackId);
-        layoutId = jdbc.queryForObject("""
+        layoutId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO ci_spatial_layout (tenant_id, room_instance_id, name, status, is_deleted)
-            VALUES ('spatial-test', ?, '308布局', 'ACTIVE', FALSE) RETURNING id
-            """, Long.class, roomId);
-        draftId = jdbc.queryForObject("""
+            VALUES ('spatial-test', ?, '308布局', 'ACTIVE', 0)
+            """, roomId);
+        draftId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO ci_spatial_layout_version
               (tenant_id, layout_id, state, revision, schema_version, document_json, document_checksum, element_count, created_by, updated_by)
-            VALUES ('spatial-test', ?, 'DRAFT', 0, 1, '{"schemaVersion":1,"canvas":{"logicalWidth":1600,"logicalHeight":1000},"elements":[]}'::jsonb, repeat('0',64), 0, 1, 1)
-            RETURNING id
-            """, Long.class, layoutId);
+            VALUES ('spatial-test', ?, 'DRAFT', 0, 1, '{"schemaVersion":1,"canvas":{"logicalWidth":1600,"logicalHeight":1000},"elements":[]}', REPEAT('0',64), 0, 1, 1)
+            """, layoutId);
         jdbc.update("UPDATE ci_spatial_layout SET draft_version_id = ? WHERE id = ?", draftId, layoutId);
+    }
+
+    @AfterAll
+    static void tearDown() {
+        OceanBaseTestSupport.dropDatabaseQuietly(dbName);
     }
 
     @Test
     void rejectsSecondActiveLayoutButAllowsArchivedHistoryForTheSameRoom() {
         assertThatThrownBy(() -> jdbc.update("""
             INSERT INTO ci_spatial_layout (tenant_id, room_instance_id, name, status, is_deleted)
-            VALUES ('spatial-test', ?, '重复布局', 'ACTIVE', FALSE)
+            VALUES ('spatial-test', ?, '重复布局', 'ACTIVE', 0)
             """, roomId)).isInstanceOf(DataIntegrityViolationException.class);
         jdbc.update("UPDATE ci_spatial_layout SET status = 'ARCHIVED' WHERE id = ?", layoutId);
         assertEquals(1, jdbc.update("""
             INSERT INTO ci_spatial_layout (tenant_id, room_instance_id, name, status, is_deleted)
-            VALUES ('spatial-test', ?, '308替代布局', 'ACTIVE', FALSE)
+            VALUES ('spatial-test', ?, '308替代布局', 'ACTIVE', 0)
             """, roomId));
         assertThatThrownBy(() -> jdbc.update("""
             INSERT INTO ci_spatial_layout_version
               (tenant_id, layout_id, state, revision, schema_version, document_json, document_checksum, element_count, created_by, updated_by)
-            VALUES ('spatial-test', ?, 'DRAFT', 0, 1, '{}'::jsonb, repeat('0',64), 0, 1, 1)
+            VALUES ('spatial-test', ?, 'DRAFT', 0, 1, '{}', REPEAT('0',64), 0, 1, 1)
             """, layoutId)).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
     void rejectsDuplicateBindingAndProtectsReferencedAsset() {
-        long publishedId = jdbc.queryForObject("""
+        long publishedId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO ci_spatial_layout_version
               (tenant_id, layout_id, state, version_no, revision, schema_version, document_json, document_checksum, element_count,
                published_at, published_by, created_by, updated_by)
-            VALUES ('spatial-test', ?, 'PUBLISHED', 1, 0, 1, '{}'::jsonb, repeat('1',64), 1, NOW(), 1, 1, 1)
-            RETURNING id
-            """, Long.class, layoutId);
+            VALUES ('spatial-test', ?, 'PUBLISHED', 1, 0, 1, '{}', REPEAT('1',64), 1, NOW(), 1, 1, 1)
+            """, layoutId);
         jdbc.update("UPDATE ci_spatial_layout SET published_version_id = ? WHERE id = ?", publishedId, layoutId);
         jdbc.update("""
             INSERT INTO ci_spatial_binding
@@ -99,14 +92,13 @@ class SpatialLayoutMigrationIntegrationTest {
             VALUES ('spatial-test', ?, ?, ?, '00000000-0000-0000-0000-000000000002', 'RACK_SLOT', ?, 'rack', 'F-01机柜', 1)
             """, layoutId, publishedId, roomId, rackId)).isInstanceOf(DataIntegrityViolationException.class);
 
-        long assetId = jdbc.queryForObject("""
+        long assetId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO ci_spatial_asset
               (tenant_id, layout_id, asset_type, object_key, original_name, content_type, byte_size, sha256, pixel_width, pixel_height, is_deleted)
-            VALUES ('spatial-test', ?, 'REFERENCE_IMAGE', 'cmdb-spatial/test/asset', 'room.png', 'image/png', 1, repeat('a',64), 1, 1, FALSE)
-            RETURNING id
-            """, Long.class, layoutId);
+            VALUES ('spatial-test', ?, 'REFERENCE_IMAGE', 'cmdb-spatial/test/asset', 'room.png', 'image/png', 1, REPEAT('a',64), 1, 1, 0)
+            """, layoutId);
         jdbc.update("""
-            INSERT INTO ci_spatial_version_asset (tenant_id, layout_version_id, asset_id, usage, created_by)
+            INSERT INTO ci_spatial_version_asset (tenant_id, layout_version_id, asset_id, `usage`, created_by)
             VALUES ('spatial-test', ?, ?, 'REFERENCE_BACKGROUND', 1)
             """, publishedId, assetId);
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ci_spatial_version_asset WHERE asset_id = ?", Integer.class, assetId));

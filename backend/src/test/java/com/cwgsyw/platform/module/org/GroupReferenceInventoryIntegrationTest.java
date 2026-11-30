@@ -1,13 +1,10 @@
 package com.cwgsyw.platform.module.org;
 
-import org.flywaydb.core.Flyway;
+import com.cwgsyw.platform.support.OceanBaseTestSupport;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.util.Map;
 
@@ -15,29 +12,22 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@Testcontainers
 class GroupReferenceInventoryIntegrationTest {
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
-        .withDatabaseName("cwgsyw_group_inventory_it")
-        .withUsername("fqa")
-        .withPassword("fqa");
-
+    private static String dbName;
     private static JdbcTemplate jdbcTemplate;
     private static GroupReferenceInventoryService inventoryService;
 
     @BeforeAll
     static void prepareSchema() {
-        Flyway.configure()
-            .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
-            .validateOnMigrate(false)
-            .load()
-            .migrate();
-        DriverManagerDataSource dataSource = new DriverManagerDataSource(
-            POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-        jdbcTemplate = new JdbcTemplate(dataSource);
+        dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_grp_inv");
+        jdbcTemplate = new JdbcTemplate(OceanBaseTestSupport.dataSource(dbName));
         createFlowableInventorySources();
         inventoryService = new GroupReferenceInventoryService(jdbcTemplate);
+    }
+
+    @AfterAll
+    static void tearDown() {
+        OceanBaseTestSupport.dropDatabaseQuietly(dbName);
     }
 
     @Test
@@ -52,16 +42,14 @@ class GroupReferenceInventoryIntegrationTest {
     @Test
     void rosterAndFlowableVariablesAreCounted() {
         String tenantId = "registry_" + System.nanoTime();
-        Long groupId = jdbcTemplate.queryForObject("""
+        long groupId = OceanBaseTestSupport.insertAndReturnId(jdbcTemplate, """
             INSERT INTO sys_group (tenant_id, code, name, group_type, is_builtin)
-            VALUES (?, ?, 'Registry Group', 'business', FALSE)
-            RETURNING id
-            """, Long.class, tenantId, "registry_" + System.nanoTime());
-        Long userId = jdbcTemplate.queryForObject("""
+            VALUES (?, ?, 'Registry Group', 'business', 0)
+            """, tenantId, "registry_" + System.nanoTime());
+        long userId = OceanBaseTestSupport.insertAndReturnId(jdbcTemplate, """
             INSERT INTO sys_user (tenant_id, username, password, status)
             VALUES (?, ?, 'hash', 1)
-            RETURNING id
-            """, Long.class, tenantId, "registry_user_" + System.nanoTime());
+            """, tenantId, "registry_user_" + System.nanoTime());
         jdbcTemplate.update("""
             INSERT INTO ops_duty_roster
                 (tenant_id, duty_date, shift_name, assignee_id, group_id)

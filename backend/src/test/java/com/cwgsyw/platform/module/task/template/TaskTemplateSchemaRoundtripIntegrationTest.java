@@ -8,44 +8,29 @@ import com.cwgsyw.platform.module.task.template.entity.TaskTemplateVersion;
 import com.cwgsyw.platform.module.task.template.mapper.TaskTemplateFieldMapper;
 import com.cwgsyw.platform.module.task.template.mapper.TaskTemplateMapper;
 import com.cwgsyw.platform.module.task.template.mapper.TaskTemplateVersionMapper;
+import com.cwgsyw.platform.support.OceanBaseTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
-import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import javax.sql.DataSource;
 import java.util.List;
 import java.util.Map;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@Testcontainers
 class TaskTemplateSchemaRoundtripIntegrationTest {
 
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
-        .withDatabaseName("task_template_roundtrip")
-        .withUsername("template")
-        .withPassword("template");
-
+    private static String dbName;
     private static SqlSessionFactory sqlSessionFactory;
 
     @BeforeAll
     static void prepareDatabase() throws Exception {
-        String jdbcUrl = POSTGRES.getJdbcUrl() + "&stringtype=unspecified";
-        Flyway.configure()
-            .dataSource(jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword())
-            .locations("classpath:db/migration")
-            .load()
-            .migrate();
-
-        DriverManagerDataSource dataSource = new DriverManagerDataSource(
-            jdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+        dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_tpl_rt");
+        DataSource dataSource = OceanBaseTestSupport.dataSource(dbName);
         MybatisConfiguration configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.addMapper(TaskTemplateMapper.class);
@@ -55,6 +40,11 @@ class TaskTemplateSchemaRoundtripIntegrationTest {
         factoryBean.setDataSource(dataSource);
         factoryBean.setConfiguration(configuration);
         sqlSessionFactory = factoryBean.getObject();
+    }
+
+    @AfterAll
+    static void tearDown() {
+        OceanBaseTestSupport.dropDatabaseQuietly(dbName);
     }
 
     @Test

@@ -2,21 +2,19 @@ package com.cwgsyw.platform.module.sosreport;
 
 import com.cwgsyw.platform.module.sosreport.entity.SosUploadSession;
 import com.cwgsyw.platform.module.sosreport.mapper.SosUploadSessionMapper;
+import com.cwgsyw.platform.support.OceanBaseTestSupport;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.Configuration;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
-import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import javax.sql.DataSource;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -24,35 +22,28 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 在真实 PostgreSQL 上执行 Mapper 的 SQL 和迁移里的约束。需要 Docker。 */
-@Testcontainers
+/** 在真实 OceanBase CE 上执行 Mapper 的 SQL 和迁移里的约束。 */
 class SosUploadSessionMapperIntegrationTest {
 
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
-        .withDatabaseName("cwgsyw_sos_upload_it")
-        .withUsername("fqa")
-        .withPassword("fqa");
-
+    private static String dbName;
     private static SqlSessionFactory sqlSessionFactory;
     private static JdbcTemplate jdbcTemplate;
 
     @BeforeAll
     static void migrate() {
-        Flyway.configure()
-            .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
-            .validateOnMigrate(false)
-            .load()
-            .migrate();
-
-        DriverManagerDataSource dataSource = new DriverManagerDataSource(
-            POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+        dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_sos_upload");
+        DataSource dataSource = OceanBaseTestSupport.dataSource(dbName);
         jdbcTemplate = new JdbcTemplate(dataSource);
         Configuration configuration = new Configuration(new Environment(
             "sos-upload-test", new JdbcTransactionFactory(), dataSource));
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.addMapper(SosUploadSessionMapper.class);
         sqlSessionFactory = new SqlSessionFactoryBuilder().build(configuration);
+    }
+
+    @AfterAll
+    static void tearDown() {
+        OceanBaseTestSupport.dropDatabaseQuietly(dbName);
     }
 
     private static String insert(String status, LocalDateTime expiresAt) {

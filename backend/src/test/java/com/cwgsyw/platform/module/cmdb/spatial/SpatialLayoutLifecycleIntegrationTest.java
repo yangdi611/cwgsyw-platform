@@ -20,6 +20,7 @@ import com.cwgsyw.platform.module.cmdb.spatial.mapper.SpatialRuntimeMapper;
 import com.cwgsyw.platform.module.cmdb.spatial.mapper.SpatialVersionAssetMapper;
 import com.cwgsyw.platform.module.cmdb.spatial.service.SpatialLayoutService;
 import com.cwgsyw.platform.module.cmdb.spatial.service.SpatialRuntimeService;
+import com.cwgsyw.platform.support.OceanBaseTestSupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -28,42 +29,31 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import javax.sql.DataSource;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
-import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Exercises lifecycle and runtime SQL against PostgreSQL, rather than mock mapper behavior. */
-@Testcontainers
+/** Exercises lifecycle and runtime SQL against OceanBase CE, rather than mock mapper behavior. */
 class SpatialLayoutLifecycleIntegrationTest {
     private static final String TENANT = "spatial-lifecycle";
     private static final String OTHER_TENANT = "spatial-lifecycle-other";
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
-            .withDatabaseName("spatial_lifecycle")
-            .withUsername("spatial")
-            .withPassword("spatial");
-
+    private static String dbName;
     private static SqlSessionFactory sessions;
     private static JdbcTemplate jdbc;
 
     @BeforeAll
     static void prepareDatabase() throws Exception {
-        String url = POSTGRES.getJdbcUrl() + "&stringtype=unspecified";
-        Flyway.configure().dataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword())
-                .locations("classpath:db/migration").load().migrate();
-        DriverManagerDataSource source = new DriverManagerDataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+        dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_spatial_lc");
+        DataSource source = OceanBaseTestSupport.dataSource(dbName);
         jdbc = new JdbcTemplate(source);
         MybatisConfiguration configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
@@ -80,11 +70,15 @@ class SpatialLayoutLifecycleIntegrationTest {
         factory.setConfiguration(configuration);
         factory.setGlobalConfig(new GlobalConfig().setDbConfig(new GlobalConfig.DbConfig()
                 .setLogicDeleteField("isDeleted")
-                .setLogicDeleteValue("true")
-                .setLogicNotDeleteValue("false"))
+                .setLogicDeleteValue("1")
+                .setLogicNotDeleteValue("0"))
                 .setMetaObjectHandler(new MyBatisPlusConfig().metaObjectHandler()));
         sessions = factory.getObject();
+    }
 
+    @AfterAll
+    static void tearDown() {
+        OceanBaseTestSupport.dropDatabaseQuietly(dbName);
     }
 
     @Test
@@ -367,12 +361,13 @@ class SpatialLayoutLifecycleIntegrationTest {
     }
 
     private static long insertCi(String tenantId, String modelId, String name, String attrs) {
-        return jdbc.queryForObject("INSERT INTO ci_instance (tenant_id, model_id, name, status, attrs, is_deleted) VALUES (?, ?, ?, 'online', ?::jsonb, FALSE) RETURNING id",
-                Long.class, tenantId, modelId, name, attrs);
+        return OceanBaseTestSupport.insertAndReturnId(jdbc,
+                "INSERT INTO ci_instance (tenant_id, model_id, name, status, attrs, is_deleted) VALUES (?, ?, ?, 'online', ?, 0)",
+                tenantId, modelId, name, attrs);
     }
 
     private static void link(long sourceId, long targetId, String definition) {
-        jdbc.update("INSERT INTO ci_instance_rel (tenant_id, def_id, src_id, dst_id, attrs, is_deleted) VALUES (?, ?, ?, ?, '{}'::jsonb, FALSE)",
+        jdbc.update("INSERT INTO ci_instance_rel (tenant_id, def_id, src_id, dst_id, attrs, is_deleted) VALUES (?, ?, ?, ?, '{}', 0)",
                 TENANT, definition, sourceId, targetId);
     }
 }
