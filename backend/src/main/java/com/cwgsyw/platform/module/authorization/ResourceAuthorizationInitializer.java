@@ -82,15 +82,13 @@ public class ResourceAuthorizationInitializer {
 
     private void copyDefaultAcl(ResourceDescriptor parent, String resourceType, Long resourceId, Long operatorId) {
         jdbcTemplate.update("""
-            INSERT INTO resource_acl_entry
+            INSERT IGNORE INTO resource_acl_entry
                 (tenant_id, resource_type, resource_id, entry_type, subject_type,
                  subject_id, permissions, created_by)
             SELECT tenant_id, ?, ?, 'access', subject_type, subject_id, permissions, ?
             FROM resource_acl_entry
             WHERE tenant_id = ? AND resource_type = ? AND resource_id = ?
-              AND entry_type = 'default' AND NOT is_deleted
-            ON CONFLICT (tenant_id, resource_type, resource_id, entry_type, subject_type, subject_id)
-                WHERE NOT is_deleted DO NOTHING
+              AND entry_type = 'default' AND is_deleted = 0
             """, resourceType, resourceId, operatorId, parent.getTenantId(),
             parent.getResourceType(), parent.getResourceId());
     }

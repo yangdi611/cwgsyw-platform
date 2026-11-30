@@ -19,8 +19,7 @@ public interface SysConfigMapper extends BaseMapper<SysConfig> {
     @Insert("""
         INSERT INTO sys_config (tenant_id, config_key, config_value, updated_at)
         VALUES (#{tenantId}, #{key}, #{value}, NOW())
-        ON CONFLICT (tenant_id, config_key)
-        DO UPDATE SET config_value = EXCLUDED.config_value, updated_at = NOW()
+        ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_at = NOW()
         """)
     int upsertValue(@Param("tenantId") String tenantId, @Param("key") String key,
                     @Param("value") String value);

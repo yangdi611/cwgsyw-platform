@@ -13,14 +13,13 @@ import java.util.List;
 @Mapper
 public interface TaskNotificationDeliveryMapper extends BaseMapper<TaskNotificationDelivery> {
     @Insert("""
-        INSERT INTO task_notification_delivery
+        INSERT IGNORE INTO task_notification_delivery
           (tenant_id, task_id, submission_id, approval_round_id, event_type, recipient_id,
            channel, dedupe_key, subscription_id, batch_key, payload, status, attempt_count, next_attempt_at)
         VALUES
           (#{tenantId}, #{taskId}, #{submissionId}, #{approvalRoundId}, #{eventType}, #{recipientId},
-           #{channel}, #{dedupeKey}, #{subscriptionId}, #{batchKey}, CAST(#{payloadJson} AS JSONB),
+           #{channel}, #{dedupeKey}, #{subscriptionId}, #{batchKey}, #{payloadJson},
            'pending', 0, #{nextAttemptAt})
-        ON CONFLICT (tenant_id, dedupe_key) DO NOTHING
         """)
     int enqueue(@Param("tenantId") String tenantId,
                 @Param("taskId") Long taskId,

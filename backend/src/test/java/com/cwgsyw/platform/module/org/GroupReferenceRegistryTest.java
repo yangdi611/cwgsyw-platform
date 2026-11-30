@@ -19,8 +19,8 @@ class GroupReferenceRegistryTest {
         assertEquals("group-reference-registry/v2", GroupReferenceRegistry.VERSION);
         assertTrue(GroupReferenceRegistry.validationErrors().isEmpty(),
             GroupReferenceRegistry.validationErrors().toString());
-        assertEquals(19, GroupReferenceRegistry.requiredTriggers().size());
-        assertEquals(5, GroupReferenceRegistry.requiredFunctions().size());
+        assertEquals(38, GroupReferenceRegistry.requiredTriggers().size());
+        assertEquals(2, GroupReferenceRegistry.requiredFunctions().size());
         assertEquals(9, GroupReferenceRegistry.requiredForeignKeys().size());
 
         Set<String> referenceTypes = new HashSet<>();

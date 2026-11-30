@@ -73,7 +73,7 @@ public class ResourceDescriptorRepository {
 
     private record ResourceQuery(String table, String parentExpression, String accessRestrictedExpression) {
         private static final Map<String, ResourceQuery> QUERIES = Map.of(
-            "wiki_space", new ResourceQuery("wiki_space", "NULL::BIGINT", "FALSE"),
+            "wiki_space", new ResourceQuery("wiki_space", "CAST(NULL AS SIGNED)", "0"),
             "wiki_page", new ResourceQuery("wiki_page", "parent_id", "NOT COALESCE(acl_inherited, TRUE)"),
             "shared_folder", new ResourceQuery("shared_folder", "parent_id", "FALSE"),
             "shared_file", new ResourceQuery("shared_file", "folder_id", "FALSE")

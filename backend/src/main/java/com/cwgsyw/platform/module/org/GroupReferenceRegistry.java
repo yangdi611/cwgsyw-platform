@@ -12,10 +12,7 @@ public final class GroupReferenceRegistry {
 
     private static final List<String> REQUIRED_FUNCTIONS = List.of(
         "require_active_business_group",
-        "parse_group_reference_id",
-        "require_active_visible_groups",
-        "enforce_active_group_scalar_reference",
-        "enforce_active_shared_file_group_references"
+        "require_active_visible_groups"
     );
 
     private static final Set<ForeignKeyDescriptor> REQUIRED_FOREIGN_KEYS = Set.of(
@@ -51,11 +48,16 @@ public final class GroupReferenceRegistry {
         Map<String, TriggerDescriptor> triggers = new LinkedHashMap<>();
         for (ReferenceDescriptor descriptor : DESCRIPTORS) {
             if (descriptor.triggerName() == null) continue;
-            TriggerDescriptor trigger = new TriggerDescriptor(
-                descriptor.triggerName(), descriptor.source(), descriptor.triggerFunction());
-            TriggerDescriptor previous = triggers.putIfAbsent(trigger.name(), trigger);
-            if (previous != null && !previous.equals(trigger)) {
-                throw new IllegalStateException("Conflicting group reference trigger descriptor: " + trigger.name());
+            String procedure = "enforce_active_shared_file_group_references".equals(descriptor.triggerFunction())
+                ? "require_active_visible_groups"
+                : "require_active_business_group";
+            for (String suffix : List.of("_ins", "_upd")) {
+                TriggerDescriptor trigger = new TriggerDescriptor(
+                    descriptor.triggerName() + suffix, descriptor.source(), procedure);
+                TriggerDescriptor previous = triggers.putIfAbsent(trigger.name(), trigger);
+                if (previous != null && !previous.equals(trigger)) {
+                    throw new IllegalStateException("Conflicting group reference trigger descriptor: " + trigger.name());
+                }
             }
         }
         return Map.copyOf(triggers);
@@ -85,10 +87,10 @@ public final class GroupReferenceRegistry {
                 errors.add("missing-writer-coverage:" + descriptor.referenceType());
             }
         }
-        if (requiredTriggers().size() != 19) {
+        if (requiredTriggers().size() != 38) {
             errors.add("trigger-denominator:" + requiredTriggers().size());
         }
-        if (REQUIRED_FUNCTIONS.size() != 5) {
+        if (REQUIRED_FUNCTIONS.size() != 2) {
             errors.add("function-denominator:" + REQUIRED_FUNCTIONS.size());
         }
         return List.copyOf(errors);
@@ -299,8 +301,8 @@ public final class GroupReferenceRegistry {
             SELECT COUNT(*) FROM shared_file file
             WHERE file.tenant_id=? %s
               AND EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(COALESCE(file.visible_groups, '[]'::jsonb)) value
-                  WHERE parse_group_reference_id(value)=?
+                  SELECT 1 FROM JSON_TABLE(COALESCE(file.visible_groups, CAST('[]' AS JSON)), '$[*]' COLUMNS (val VARCHAR(64) PATH '$')) jt
+                  WHERE jt.val REGEXP '^[1-9][0-9]*$' AND CAST(jt.val AS UNSIGNED)=?
               )
             """.formatted(activeClause);
     }
