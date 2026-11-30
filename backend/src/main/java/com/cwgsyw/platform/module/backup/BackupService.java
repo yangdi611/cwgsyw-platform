@@ -314,6 +314,41 @@ public class BackupService {
         return out;
     }
 
+    private void dropExistingRoutines() throws IOException, InterruptedException {
+        String routinesOut = runMysqlQuery(
+                "SELECT ROUTINE_TYPE, ROUTINE_NAME FROM information_schema.ROUTINES " +
+                "WHERE ROUTINE_SCHEMA = DATABASE() ORDER BY ROUTINE_TYPE, ROUTINE_NAME");
+        String dropSql = buildDropRoutinesSql(routinesOut);
+        if (!dropSql.isBlank()) {
+            runMysqlQuery(dropSql);
+        }
+    }
+
+    static String buildDropRoutinesSql(String routinesTabOutput) {
+        if (routinesTabOutput == null || routinesTabOutput.isBlank()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String line : routinesTabOutput.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String[] parts = trimmed.split("\t");
+            if (parts.length < 2) {
+                continue;
+            }
+            String type = parts[0].trim().toUpperCase();
+            String name = parts[1].trim();
+            if ((!"PROCEDURE".equals(type) && !"FUNCTION".equals(type))
+                    || !name.matches("^[a-zA-Z0-9_]+$")) {
+                continue;
+            }
+            sb.append("DROP ").append(type).append(" IF EXISTS `").append(name).append("`;\n");
+        }
+        return sb.toString();
+    }
+
     private void replaySqlFile(Path sqlFile, String label) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder(
                 MYSQL_COMMAND, "-h", dbHost(), "-P", dbPort(), "-u", dbUser,
@@ -367,9 +402,11 @@ public class BackupService {
             work = Files.createTempDirectory(Paths.get(backupDir), "restore-");
             // 1) extract
             runProcess(new ProcessBuilder(TAR_COMMAND, "-xzf", archive.toString(), "-C", work.toString()), null);
-            // 2) restore DB (tables + data + routines from dump.sql, then triggers from triggers.sql)
+            // 2) restore DB (drop existing routines so in-place live restore never fails on duplicate CREATE PROCEDURE,
+            //    then replay tables + data + routines from dump.sql, then triggers from triggers.sql)
             Path dump = work.resolve("dump.sql");
             if (Files.exists(dump)) {
+                dropExistingRoutines();
                 replaySqlFile(dump, "mysql(dump.sql)");
             }
             Path triggers = work.resolve("triggers.sql");

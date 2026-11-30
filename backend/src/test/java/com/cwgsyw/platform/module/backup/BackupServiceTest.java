@@ -58,6 +58,21 @@ class BackupServiceTest {
     }
 
     @Test
+    void buildsDropRoutinesSqlForInPlaceLiveRestore() {
+        String rows = "PROCEDURE\trequire_active_business_group\n"
+            + "PROCEDURE\trequire_active_visible_groups\n"
+            + "FUNCTION\thelper_fn\n"
+            + "PROCEDURE\tinvalid;name\n";
+        assertThat(BackupService.buildDropRoutinesSql(rows))
+            .isEqualTo(
+                "DROP PROCEDURE IF EXISTS `require_active_business_group`;\n"
+                + "DROP PROCEDURE IF EXISTS `require_active_visible_groups`;\n"
+                + "DROP FUNCTION IF EXISTS `helper_fn`;\n"
+            );
+        assertThat(BackupService.buildDropRoutinesSql("")).isEmpty();
+    }
+
+    @Test
     void rejectsUnsupportedJdbcUrl() {
         BackupService service = new BackupService(null, null, null, null);
         ReflectionTestUtils.setField(service, "jdbcUrl", "jdbc:h2:mem:test");
