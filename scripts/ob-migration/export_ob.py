@@ -18,21 +18,36 @@ import subprocess
 from collections import defaultdict
 
 
+_CLIENT_CACHE = {}
+
+
+def detect_ob_client(container: str) -> str:
+    if container not in _CLIENT_CACHE:
+        res = subprocess.run(
+            ["docker", "exec", container, "sh", "-c", "command -v obclient >/dev/null 2>&1 && echo obclient || echo mysql"],
+            capture_output=True, text=True, check=True,
+        )
+        _CLIENT_CACHE[container] = res.stdout.strip() or "mysql"
+    return _CLIENT_CACHE[container]
+
+
 def run_ob(container: str, user: str, password: str, db: str, sql: str) -> str:
-    cmd = ["docker", "exec", "-i", container, "obclient", "-h127.0.0.1", "-P2881", f"-u{user}"]
+    client = detect_ob_client(container)
+    cmd = ["docker", "exec", "-i"]
     if password:
-        cmd.append(f"-p{password}")
-    cmd.extend(["-D", db, "--default-character-set=utf8mb4", "-N", "-s", "-r"])
+        cmd.extend(["-e", f"MYSQL_PWD={password}"])
+    cmd.extend([container, client, "-h127.0.0.1", "-P2881", f"-u{user}",
+                "-D", db, "--default-character-set=utf8mb4", "-N", "-s", "-r"])
     res = subprocess.run(cmd, input=sql, capture_output=True, text=True)
     if res.returncode != 0:
-        raise RuntimeError(f"obclient failed: {res.stderr.strip()[:1000]}")
+        raise RuntimeError(f"{client} failed: {res.stderr.strip()[:1000]}")
     return res.stdout
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ob-container", required=True)
-    ap.add_argument("--ob-user", default="root@cwgsyw")
+    ap.add_argument("--ob-user", default="root")
     ap.add_argument("--ob-password", default="")
     ap.add_argument("--ob-db", default="cwgsyw_platform")
     ap.add_argument("--out-dir", required=True)

@@ -1,6 +1,7 @@
 package com.cwgsyw.platform.module.task.plan;
 
 import com.cwgsyw.platform.config.MyBatisPlusConfig;
+import com.cwgsyw.platform.config.OceanBaseFlywayConfig;
 import com.cwgsyw.platform.module.task.notification.TaskNotificationOutbox;
 import com.cwgsyw.platform.module.task.plan.entity.TaskPlan;
 import com.cwgsyw.platform.module.task.plan.mapper.TaskPlanMapper;
@@ -338,6 +339,7 @@ class DailyWorkReportIntegrationTest {
     }, annotationClass = org.apache.ibatis.annotations.Mapper.class)
     @Import({
         MyBatisPlusConfig.class,
+        OceanBaseFlywayConfig.class,
         TaskPlanGenerator.class,
         TaskOccurrenceCalculator.class,
         JdbcHolidayCalendarAdapter.class,

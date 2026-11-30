@@ -28,12 +28,12 @@ docker compose -f docker-compose.ob.yml config -q
 docker compose -f docker-compose.prod.ob.yml config -q
 echo "COMPOSE_MANIFESTS_OK"
 
-echo "=== 3. Check Docker host memory (>= 8 GB required for OB CE mini mode) ==="
+echo "=== 3. Check Docker host memory (>= 2 GB required for OceanBase seekdb, >= 4 GB recommended) ==="
 MEM_BYTES=$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)
 MEM_GB=$((MEM_BYTES / 1024 / 1024 / 1024))
 echo "DOCKER_MEM_GB=${MEM_GB}"
-if [[ "$MEM_GB" -lt 8 ]]; then
-  echo "FAIL: Docker host memory (${MEM_GB} GB) is below OceanBase CE minimum (8 GB)" >&2
+if [[ "$MEM_GB" -lt 2 ]]; then
+  echo "FAIL: Docker host memory (${MEM_GB} GB) is below OceanBase seekdb minimum (2 GB)" >&2
   exit 1
 fi
 echo "PREFLIGHT_ALL_OK"

@@ -1,5 +1,6 @@
 package com.cwgsyw.platform.support;
 
+import com.cwgsyw.platform.config.OceanBaseFlywayConfig;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Assumptions;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -84,12 +85,13 @@ public final class OceanBaseTestSupport {
             Assumptions.assumeTrue(false, "OceanBase CE test container unavailable at " + host() + ":" + port() + " (" + e.getMessage() + ")");
         }
         DataSource ds = dataSource(dbName);
-        Flyway.configure()
+        Flyway flyway = Flyway.configure()
             .dataSource(ds)
             .locations("classpath:db/migration-ob")
             .validateOnMigrate(false)
-            .load()
-            .migrate();
+            .load();
+        OceanBaseFlywayConfig.ensureSchemaHistoryTableIfMysqlCompatible(flyway);
+        flyway.migrate();
         return dbName;
     }
 

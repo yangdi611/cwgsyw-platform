@@ -1,27 +1,26 @@
-# OceanBase 开源版（CE 4.3.5 LTS，MySQL 模式）独立验证与 UAT 编排
-# 宿主机内存要求 >= 8 GB（OB CE 单机 mini 模式至少 6 GB，推荐 16 GB）
+# OceanBase 官方轻量单机版（seekdb 1.4.0，Apache-2.0，MySQL 兼容模式）独立验证与 UAT 编排
+# 宿主机内存要求 >= 2 GB（推荐 4 GB；实测 161 表 + Flowable 8.0.0 常驻约 400 MiB）
 # 启动：docker compose -f docker-compose.ob.yml up -d
 services:
   oceanbase:
-    image: oceanbase/oceanbase-ce:4.3.5-lts
+    image: oceanbase/seekdb:1.4.0-100000172026082615
     environment:
-      MODE: mini
-      OB_TENANT_NAME: ${OB_TENANT_NAME:-cwgsyw}
-      OB_ROOT_PASSWORD: ${OB_ROOT_PASSWORD:-}
-      OB_MEMORY_LIMIT: ${OB_MEMORY_LIMIT:-6G}
-      OB_SYSTEM_MEMORY: ${OB_SYSTEM_MEMORY:-1G}
-      OB_DATAFILE_SIZE: ${OB_DATAFILE_SIZE:-5G}
-      OB_LOG_DISK_SIZE: ${OB_LOG_DISK_SIZE:-6G}
+      ROOT_PASSWORD: ${OB_PASSWORD:-}
+      SEEKDB_DATABASE: ${OB_DB:-cwgsyw_platform}
+      MEMORY_LIMIT: ${OB_MEMORY_LIMIT:-2G}
+      DATAFILE_SIZE: ${OB_DATAFILE_SIZE:-2G}
+      DATAFILE_MAXSIZE: ${OB_DATAFILE_MAXSIZE:-10G}
+      LOG_DISK_SIZE: ${OB_LOG_DISK_SIZE:-2G}
     volumes:
-      - obdata_cwgsyw:/root/ob
+      - obdata_seekdb:/var/lib/seekdb
     ports:
       - "${OB_PORT:-12881}:2881"
     healthcheck:
-      test: ["CMD-SHELL", "obclient -h127.0.0.1 -P2881 -uroot@${OB_TENANT_NAME:-cwgsyw} -e 'SELECT 1' >/dev/null 2>&1"]
-      interval: 15s
+      test: ["CMD-SHELL", "MYSQL_PWD=\"${OB_PASSWORD:-}\" mysql -h127.0.0.1 -P2881 -uroot -e 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
       timeout: 5s
-      retries: 20
-      start_period: 60s
+      retries: 15
+      start_period: 15s
 
   redis:
     image: redis:7-alpine
@@ -68,7 +67,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: ob
       SPRING_DATASOURCE_URL: jdbc:mysql://oceanbase:2881/${OB_DB:-cwgsyw_platform}?useSSL=false&allowPublicKeyRetrieval=true&useUnicode=true&characterEncoding=utf-8&serverTimezone=UTC&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&nullCatalogMeansCurrent=true&createDatabaseIfNotExist=true
-      SPRING_DATASOURCE_USERNAME: ${OB_USER:-root@cwgsyw}
+      SPRING_DATASOURCE_USERNAME: ${OB_USER:-root}
       SPRING_DATASOURCE_PASSWORD: ${OB_PASSWORD:-}
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PASSWORD: ${REDIS_PASSWORD}
@@ -103,7 +102,7 @@ services:
       - "18081:8080"
 
 volumes:
-  obdata_cwgsyw:
+  obdata_seekdb:
 
 networks:
   fixtures:
