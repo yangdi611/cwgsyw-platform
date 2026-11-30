@@ -10,15 +10,13 @@ import com.cwgsyw.platform.module.workflow.adapter.TaskApprovalWorkflowAdapter;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstance;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstanceMapper;
 import com.cwgsyw.platform.security.SecurityUser;
+import com.cwgsyw.platform.support.OceanBaseTestSupport;
 import org.flowable.engine.ProcessEngine;
 import org.flowable.engine.ProcessEngineConfiguration;
 import org.flowable.engine.delegate.ExecutionListener;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
@@ -29,25 +27,20 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@Testcontainers
 class TaskApprovalWorkflowAdapterIntegrationTest {
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
-        .withDatabaseName("task_approval_flowable")
-        .withUsername("flowable")
-        .withPassword("flowable");
-
+    private static String dbName;
     private static ProcessEngine processEngine;
 
     @BeforeAll
     static void startEngine() {
+        dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_flowable8");
         ExecutionListener completionListener = execution -> { };
         ProcessEngineConfiguration configuration =
             ProcessEngineConfiguration.createStandaloneProcessEngineConfiguration();
-        configuration.setJdbcUrl(POSTGRES.getJdbcUrl());
-        configuration.setJdbcUsername(POSTGRES.getUsername());
-        configuration.setJdbcPassword(POSTGRES.getPassword());
-        configuration.setJdbcDriver("org.postgresql.Driver");
+        configuration.setJdbcUrl(OceanBaseTestSupport.jdbcUrl(dbName));
+        configuration.setJdbcUsername(OceanBaseTestSupport.user());
+        configuration.setJdbcPassword(OceanBaseTestSupport.password());
+        configuration.setJdbcDriver("com.mysql.cj.jdbc.Driver");
         configuration.setDatabaseSchemaUpdate(ProcessEngineConfiguration.DB_SCHEMA_UPDATE_TRUE);
         configuration.setAsyncExecutorActivate(false);
         configuration.setBeans(Map.of("workflowCompletionListener", completionListener));
@@ -57,6 +50,7 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
     @AfterAll
     static void stopEngine() {
         if (processEngine != null) processEngine.close();
+        OceanBaseTestSupport.dropDatabaseQuietly(dbName);
     }
 
     @Test

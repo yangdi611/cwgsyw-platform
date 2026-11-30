@@ -98,6 +98,7 @@ public class TaskTemplateField {
     /**
      * 是否敏感字段
      */
+    @TableField("`sensitive`")
     private Boolean sensitive;
 
     @TableField(fill = FieldFill.INSERT)

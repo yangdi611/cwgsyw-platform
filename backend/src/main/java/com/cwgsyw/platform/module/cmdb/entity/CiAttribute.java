@@ -34,7 +34,7 @@ public class CiAttribute extends BaseEntity {
      *   - table: Map 对象 {"schema_version":1,"row_key":"row_id","columns":[...]}（§4.1）
      * 故类型放宽为 Object（JacksonTypeHandler 可序列化任意 JSON），消费方据 field_type 分流解读。
      */
-    @TableField(value = "option", typeHandler = JacksonTypeHandler.class)
+    @TableField(value = "`option`", typeHandler = JacksonTypeHandler.class)
     private Object option;
 
     /**

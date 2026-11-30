@@ -12,15 +12,14 @@ import java.time.LocalDateTime;
 @Mapper
 public interface TaskAutomationExecutionMapper extends BaseMapper<TaskAutomationExecution> {
     @Insert("""
-        INSERT INTO task_automation_execution
+        INSERT IGNORE INTO task_automation_execution
           (tenant_id, rule_id, source_type, source_id, event_type, source_task_id,
            source_submission_id, source_occurred_at, source_attributes, dedupe_key,
            status, attempt_count, next_attempt_at, created_at, updated_at)
         VALUES
           (#{tenantId}, #{ruleId}, #{sourceType}, #{sourceId}, #{eventType}, #{sourceTaskId},
-           #{sourceSubmissionId}, #{sourceOccurredAt}, CAST(#{sourceAttributesJson} AS JSONB), #{dedupeKey},
+           #{sourceSubmissionId}, #{sourceOccurredAt}, #{sourceAttributesJson}, #{dedupeKey},
            'pending', 0, #{now}, #{now}, #{now})
-        ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
         """)
     int claim(@Param("tenantId") String tenantId, @Param("ruleId") Long ruleId,
               @Param("sourceType") String sourceType, @Param("sourceId") Long sourceId,

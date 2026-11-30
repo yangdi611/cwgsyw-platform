@@ -28,10 +28,14 @@ public class CiInstanceUniquenessValidator {
             if (!Boolean.TRUE.equals(attr.getIsUnique())) continue;
             Object value = fieldsData.get(attr.getFieldKey());
             if (value == null) continue;
+            String fieldKey = attr.getFieldKey();
+            if (fieldKey == null || !fieldKey.matches("^[a-zA-Z0-9_]+$")) {
+                throw new IllegalArgumentException("非法的属性字段标识: " + fieldKey);
+            }
             LambdaQueryWrapper<CiInstance> q = new LambdaQueryWrapper<CiInstance>()
                     .eq(CiInstance::getTenantId, tenantId).eq(CiInstance::getModelId, modelId)
                     .eq(CiInstance::getIsDeleted, false)
-                    .apply("attrs->>'" + attr.getFieldKey() + "' = {0}", value.toString());
+                    .apply("JSON_UNQUOTE(JSON_EXTRACT(attrs, CONCAT('$.', {0}))) = {1}", fieldKey, value.toString());
             if (excludeId != null) q.ne(CiInstance::getId, excludeId);
             if (ciInstanceMapper.selectCount(q) > 0)
                 throw new IllegalArgumentException("字段 " + attr.getName() + " 的值已存在: " + value);

@@ -89,7 +89,11 @@ class GroupLifecycleMigrationIntegrationTest {
                     'enforce_active_shared_file_group_references'
                 )
                 """));
-            assertEquals(GroupReferenceRegistry.requiredTriggers().size(), queryInt(connection, """
+            long expectedPgTriggerCount = GroupReferenceRegistry.requiredTriggers().values().stream()
+                .map(GroupReferenceRegistry.TriggerDescriptor::table)
+                .distinct()
+                .count();
+            assertEquals(expectedPgTriggerCount, queryInt(connection, """
                 SELECT COUNT(*) FROM pg_trigger
                 WHERE NOT tgisinternal AND tgname LIKE 'trg_%_active_group%'
                 """));

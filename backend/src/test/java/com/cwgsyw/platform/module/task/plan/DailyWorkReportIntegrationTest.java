@@ -13,8 +13,11 @@ import com.cwgsyw.platform.module.task.plan.service.TaskGenerationExecutor;
 import com.cwgsyw.platform.module.task.plan.service.TaskPlanGenerator;
 import com.cwgsyw.platform.module.task.runtime.entity.TaskDraft;
 import com.cwgsyw.platform.module.task.runtime.mapper.TaskDraftMapper;
+import com.cwgsyw.platform.support.OceanBaseTestSupport;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -24,40 +27,46 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@EnabledIf(
+    value = "com.cwgsyw.platform.support.OceanBaseTestSupport#isAvailable",
+    disabledReason = "OceanBase CE test container unavailable"
+)
 @SpringBootTest(
     classes = DailyWorkReportIntegrationTest.TestApplication.class,
     properties = {
         "spring.main.web-application-type=none",
         "spring.flyway.enabled=true",
+        "spring.flyway.locations=classpath:db/migration-ob",
         "spring.flyway.validate-on-migrate=false",
-        "flowable.database-schema-update=create-drop",
+        "spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
+        "spring.datasource.hikari.connection-init-sql=SET time_zone = '+00:00'",
+        "mybatis-plus.global-config.db-config.logic-delete-value=1",
+        "mybatis-plus.global-config.db-config.logic-not-delete-value=0",
+        "flowable.database-schema-update=true",
         "flowable.async-executor-activate=false"
     }
 )
-@Testcontainers
 class DailyWorkReportIntegrationTest {
     private static final LocalDate MONDAY = LocalDate.of(2026, 7, 20);
-
-    @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine")
-        .withDatabaseName("daily_work_report")
-        .withUsername("daily")
-        .withPassword("daily");
+    private static String dbName;
 
     @DynamicPropertySource
     static void datasourceProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> POSTGRES.getJdbcUrl() + "&stringtype=unspecified");
-        registry.add("spring.datasource.username", POSTGRES::getUsername);
-        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_daily_rpt");
+        registry.add("spring.datasource.url", () -> OceanBaseTestSupport.jdbcUrl(dbName));
+        registry.add("spring.datasource.username", OceanBaseTestSupport::user);
+        registry.add("spring.datasource.password", OceanBaseTestSupport::password);
+    }
+
+    @AfterAll
+    static void tearDown() {
+        OceanBaseTestSupport.dropDatabaseQuietly(dbName);
     }
 
     @Autowired
@@ -162,15 +171,14 @@ class DailyWorkReportIntegrationTest {
             SELECT latest_version_id FROM task_template
             WHERE tenant_id = 'default' AND code = 'daily_work_report'
             """, Long.class);
-        long taskId = jdbc.queryForObject("""
+        long taskId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO task_instance
               (tenant_id, template_version_id, title, business_date, execution_status, is_deleted)
-            VALUES ('default', ?, '草稿 JSON 映射测试', CURRENT_DATE, 'not_started', FALSE)
-            RETURNING id
-            """, Long.class, templateVersionId);
+            VALUES ('default', ?, '草稿 JSON 映射测试', CURRENT_DATE, 'not_started', 0)
+            """, templateVersionId);
         jdbc.update("""
             INSERT INTO task_draft (tenant_id, task_id, revision, form_data)
-            VALUES ('default', ?, 1, ?::jsonb)
+            VALUES ('default', ?, 1, ?)
             """, taskId, "{\"completed_items\":\"已完成巡检\",\"work_hours\":8}");
 
         TaskDraft draft = draftMapper.findLatest("default", taskId);
@@ -238,7 +246,7 @@ class DailyWorkReportIntegrationTest {
             JOIN task_template_field field ON field.template_version_id = version.id
             WHERE template.code = 'daily_work_report'
               AND field.field_key = 'work_hours'
-              AND field.analytics_config @> '{"enabled":true,"role":["metric"],"aggregation":"sum"}'::jsonb
+              AND JSON_CONTAINS(field.analytics_config, '{"enabled":true,"role":["metric"],"aggregation":"sum"}')
             """)).isEqualTo(1);
         assertThat(count("""
             SELECT COUNT(*)
@@ -247,7 +255,7 @@ class DailyWorkReportIntegrationTest {
             JOIN task_template_field field ON field.template_version_id = version.id
             WHERE template.code = 'daily_work_report'
               AND field.field_key = 'related_ci' AND field.field_type = 'ci_scope'
-              AND field.validation_config @> '{"allowModelGroups":true,"allowModels":true,"allowInstances":true}'::jsonb
+              AND JSON_CONTAINS(field.validation_config, '{"allowModelGroups":true,"allowModels":true,"allowInstances":true}')
             """)).isEqualTo(1);
         assertThat(count("""
             SELECT COUNT(*)
@@ -274,37 +282,34 @@ class DailyWorkReportIntegrationTest {
     }
 
     private long insertUser(String username, String realName, long groupId, int status, boolean deleted) {
-        return jdbc.queryForObject("""
+        return OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO sys_user (tenant_id, group_id, username, password, real_name, status, is_deleted)
             VALUES ('default', ?, ?, 'not-used', ?, ?, ?)
-            RETURNING id
-            """, Long.class, groupId, username, realName, status, deleted);
+            """, groupId, username, realName, status, deleted ? 1 : 0);
     }
 
     private void insertHoliday(String name, LocalDate start, LocalDate end, String overrides) {
         jdbc.update("""
             INSERT INTO ops_holiday_calendar
               (tenant_id, name, start_date, end_date, holiday_type, workday_overrides, enabled)
-            VALUES ('default', ?, ?, ?, 'legal', ?, TRUE)
+            VALUES ('default', ?, ?, ?, 'legal', ?, 1)
             """, name, start, end, overrides);
     }
 
     private long insertPublishedGroupApprovalScheme() {
         long groupId = jdbc.queryForObject(
-            "SELECT id FROM sys_group WHERE tenant_id = 'default' AND name = '数据库组' AND NOT is_deleted",
+            "SELECT id FROM sys_group WHERE tenant_id = 'default' AND name = '数据库组' AND is_deleted = 0",
             Long.class);
-        long schemeId = jdbc.queryForObject("""
+        long schemeId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO approval_scheme
               (tenant_id, code, name, status, scope_type, owner_group_id, is_deleted)
-            VALUES ('default', 'daily_database_review', '数据库组日报审批', 'published', 'group', ?, FALSE)
-            RETURNING id
-            """, Long.class, groupId);
-        long versionId = jdbc.queryForObject("""
+            VALUES ('default', 'daily_database_review', '数据库组日报审批', 'published', 'group', ?, 0)
+            """, groupId);
+        long versionId = OceanBaseTestSupport.insertAndReturnId(jdbc, """
             INSERT INTO approval_scheme_version
               (tenant_id, scheme_id, version, status, definition_config, published_at)
-            VALUES ('default', ?, 1, 'published', ?::jsonb, NOW())
-            RETURNING id
-            """, Long.class, schemeId,
+            VALUES ('default', ?, 1, 'published', ?, NOW())
+            """, schemeId,
             "{\"nodes\":[{\"key\":\"group_review\",\"candidateGroup\":\"group_" + groupId + "\"}]}");
         jdbc.update("UPDATE approval_scheme SET latest_version_id = ? WHERE id = ?", versionId, schemeId);
         return versionId;

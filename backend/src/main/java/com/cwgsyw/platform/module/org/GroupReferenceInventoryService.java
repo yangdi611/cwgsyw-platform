@@ -73,12 +73,17 @@ public class GroupReferenceInventoryService {
                 errors.add("trigger-denominator-mismatch");
             }
 
-            Set<String> actualFunctions = Set.copyOf(jdbcTemplate.queryForList("""
-                SELECT proname
-                FROM pg_proc
-                JOIN pg_namespace namespace ON namespace.oid=pg_proc.pronamespace
-                WHERE namespace.nspname='public'
-                """, String.class));
+            Set<String> actualFunctions = new LinkedHashSet<>();
+            for (String routine : jdbcTemplate.queryForList("""
+                SELECT ROUTINE_NAME
+                FROM information_schema.ROUTINES
+                WHERE ROUTINE_SCHEMA = DATABASE()
+                  AND ROUTINE_TYPE = 'PROCEDURE'
+                """, String.class)) {
+                if (routine != null) {
+                    actualFunctions.add(routine.toLowerCase(java.util.Locale.ROOT));
+                }
+            }
             if (!actualFunctions.containsAll(GroupReferenceRegistry.requiredFunctions())) {
                 errors.add("missing-functions:"
                     + difference(Set.copyOf(GroupReferenceRegistry.requiredFunctions()), actualFunctions));
@@ -167,15 +172,10 @@ public class GroupReferenceInventoryService {
 
     private Set<ForeignKeyDescriptor> foreignKeys() {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-            SELECT source.relname AS table_name, attribute.attname AS column_name
-            FROM pg_constraint constraint_definition
-            JOIN pg_class source ON source.oid=constraint_definition.conrelid
-            JOIN LATERAL unnest(constraint_definition.conkey) key(attnum) ON TRUE
-            JOIN pg_attribute attribute
-              ON attribute.attrelid=constraint_definition.conrelid
-             AND attribute.attnum=key.attnum
-            WHERE constraint_definition.contype='f'
-              AND constraint_definition.confrelid='sys_group'::regclass
+            SELECT LOWER(TABLE_NAME) AS table_name, LOWER(COLUMN_NAME) AS column_name
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND LOWER(REFERENCED_TABLE_NAME) = 'sys_group'
             """);
         Set<ForeignKeyDescriptor> result = new LinkedHashSet<>();
         for (Map<String, Object> row : rows) {
@@ -187,9 +187,9 @@ public class GroupReferenceInventoryService {
 
     private Map<String, Set<String>> columnsByTable() {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-            SELECT table_name, column_name
-            FROM information_schema.columns
-            WHERE table_schema='public'
+            SELECT LOWER(TABLE_NAME) AS table_name, LOWER(COLUMN_NAME) AS column_name
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
             """);
         Map<String, Set<String>> result = new LinkedHashMap<>();
         for (Map<String, Object> row : rows) {
@@ -201,21 +201,23 @@ public class GroupReferenceInventoryService {
 
     private Map<String, TriggerDescriptor> triggers() {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-            SELECT trigger.tgname AS trigger_name,
-                   source.relname AS table_name,
-                   function.proname AS function_name
-            FROM pg_trigger trigger
-            JOIN pg_class source ON source.oid=trigger.tgrelid
-            JOIN pg_proc function ON function.oid=trigger.tgfoid
-            WHERE NOT trigger.tgisinternal
-              AND trigger.tgname LIKE 'trg_%_active_group%'
+            SELECT LOWER(TRIGGER_NAME) AS trigger_name,
+                   LOWER(EVENT_OBJECT_TABLE) AS table_name,
+                   ACTION_STATEMENT AS action_statement
+            FROM information_schema.TRIGGERS
+            WHERE TRIGGER_SCHEMA = DATABASE()
+              AND LOWER(TRIGGER_NAME) LIKE 'trg_%_active_group%'
             """);
         Map<String, TriggerDescriptor> result = new LinkedHashMap<>();
         for (Map<String, Object> row : rows) {
+            String stmt = String.valueOf(row.get("action_statement")).toLowerCase(java.util.Locale.ROOT);
+            String procName = stmt.contains("require_active_visible_groups")
+                ? "require_active_visible_groups"
+                : "require_active_business_group";
             TriggerDescriptor descriptor = new TriggerDescriptor(
                 String.valueOf(row.get("trigger_name")),
                 String.valueOf(row.get("table_name")),
-                String.valueOf(row.get("function_name")));
+                procName);
             if (result.put(descriptor.name(), descriptor) != null) {
                 throw new IllegalStateException("Duplicate group reference trigger: " + descriptor.name());
             }

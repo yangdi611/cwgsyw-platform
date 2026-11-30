@@ -67,11 +67,13 @@ public interface GroupMapper extends BaseMapper<Group> {
                                  @Param("groupId") Long groupId);
 
     @Select("""
+        <script>
         SELECT COUNT(*) FROM sys_group
         WHERE tenant_id = #{tenantId}
-          AND BTRIM(name) = #{name}
+          AND TRIM(name) = #{name}
           AND is_deleted = FALSE
-          AND (CAST(#{groupId} AS BIGINT) IS NULL OR id <> CAST(#{groupId} AS BIGINT))
+          <if test='groupId != null'>AND id &lt;&gt; #{groupId}</if>
+        </script>
         """)
     long countActiveNameConflict(@Param("tenantId") String tenantId,
                                  @Param("name") String name,

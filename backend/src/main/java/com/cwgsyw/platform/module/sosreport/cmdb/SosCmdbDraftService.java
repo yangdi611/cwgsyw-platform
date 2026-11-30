@@ -325,7 +325,7 @@ public class SosCmdbDraftService {
             .eq(CiInstance::getTenantId, tenantId)
             .eq(CiInstance::getModelId, SosPresetRules.MODEL_CODE)
             .eq(CiInstance::getIsDeleted, false)
-            .apply("attrs->>'" + fieldKey + "' = {0}", value));
+            .apply("JSON_UNQUOTE(JSON_EXTRACT(attrs, CONCAT('$.', {0}))) = {1}", fieldKey, value));
     }
 
     private List<CiInstance> findByUuid(String tenantId, String systemUuid) {

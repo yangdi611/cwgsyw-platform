@@ -1,6 +1,7 @@
 package com.cwgsyw.platform.module.task.runtime.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -20,6 +21,7 @@ public class TaskSubmissionAttachment {
     private Long sizeBytes;
     private String objectKey;
     private String checksum;
+    @TableField("`sensitive`")
     private Boolean sensitive;
     private Long uploadedBy;
     private LocalDateTime uploadedAt;

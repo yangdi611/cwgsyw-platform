@@ -13,11 +13,10 @@ import java.time.LocalDateTime;
 @Mapper
 public interface TaskPlanGenerationMapper extends BaseMapper<TaskPlanGeneration> {
     @Insert("""
-        INSERT INTO task_plan_generation
+        INSERT IGNORE INTO task_plan_generation
             (tenant_id, plan_id, occurrence_key, occurrence_at, subject_type, subject_id, status, attempt_count, last_attempt_at)
         VALUES
             (#{tenantId}, #{planId}, #{occurrenceKey}, #{occurrenceAt}, #{subjectType}, #{subjectId}, 'pending', 1, #{now})
-        ON CONFLICT (tenant_id, plan_id, occurrence_key) DO NOTHING
         """)
     int claim(@Param("tenantId") String tenantId,
               @Param("planId") Long planId,

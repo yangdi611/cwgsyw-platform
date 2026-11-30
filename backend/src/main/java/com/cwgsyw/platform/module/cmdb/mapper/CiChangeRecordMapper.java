@@ -45,26 +45,26 @@ public interface CiChangeRecordMapper extends BaseMapper<CiChangeRecord> {
           <if test='modelId != null'>AND model_code = #{modelId}</if>
           <if test='keyword != null and keyword != ""'>
           AND (
-            CAST(instance_id AS varchar) ILIKE CONCAT('%', #{keyword}::varchar, '%')
-            OR model_code ILIKE CONCAT('%', #{keyword}::varchar, '%')
-            OR field_changes::text ILIKE CONCAT('%', #{keyword}::varchar, '%')
+            CAST(instance_id AS CHAR) LIKE CONCAT('%', #{keyword}, '%')
+            OR LOWER(model_code) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+            OR LOWER(CAST(field_changes AS CHAR)) LIKE CONCAT('%', LOWER(#{keyword}), '%')
             OR EXISTS (
               SELECT 1 FROM ci_instance instance
               WHERE instance.id = ci_change_record.instance_id
                 AND instance.tenant_id = ci_change_record.tenant_id
-                AND instance.name ILIKE CONCAT('%', #{keyword}::varchar, '%')
+                AND LOWER(instance.name) LIKE CONCAT('%', LOWER(#{keyword}), '%')
             )
             OR EXISTS (
               SELECT 1 FROM ci_model model
               WHERE model.model_id = ci_change_record.model_code
                 AND model.tenant_id = ci_change_record.tenant_id
-                AND (model.name ILIKE CONCAT('%', #{keyword}::varchar, '%')
-                  OR model.display_name ILIKE CONCAT('%', #{keyword}::varchar, '%'))
+                AND (LOWER(model.name) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+                  OR LOWER(model.display_name) LIKE CONCAT('%', LOWER(#{keyword}), '%'))
             )
           )
           </if>
-          <if test='fromDate != null'>AND created_at &gt;= #{fromDate}::timestamp</if>
-          <if test='toDate != null'>AND created_at &lt; #{toDate}::timestamp</if>
+          <if test='fromDate != null'>AND created_at &gt;= CAST(#{fromDate} AS DATETIME)</if>
+          <if test='toDate != null'>AND created_at &lt; CAST(#{toDate} AS DATETIME)</if>
         ORDER BY created_at DESC
         </script>
         """)
@@ -89,9 +89,8 @@ public interface CiChangeRecordMapper extends BaseMapper<CiChangeRecord> {
         FROM ci_change_record
         WHERE tenant_id = #{tenantId}
           AND action IN ('create','update','delete')
-          AND created_at &gt;= #{fromDate}::timestamp
-          AND created_at &lt; #{toDate}::timestamp
-          AND created_at &lt; #{toDate}::timestamp
+          AND created_at &gt;= CAST(#{fromDate} AS DATETIME)
+          AND created_at &lt; CAST(#{toDate} AS DATETIME)
           <if test='modelId != null'>AND model_code = #{modelId}</if>
         GROUP BY DATE(created_at), action
         ORDER BY dt
@@ -111,7 +110,7 @@ public interface CiChangeRecordMapper extends BaseMapper<CiChangeRecord> {
         FROM ci_change_record
         WHERE tenant_id = #{tenantId}
           AND action IN ('create','update','delete')
-          AND created_at &gt;= #{fromDate}::timestamp
+          AND created_at &gt;= CAST(#{fromDate} AS DATETIME)
           <if test='modelId != null'>AND model_code = #{modelId}</if>
         GROUP BY instance_id
         ORDER BY cnt DESC

@@ -256,11 +256,12 @@ public class JsonImportService {
             for (String key : uniqueKeys) {
                 Object v = row.get(key);
                 if (v == null) continue;
+                String jsonPath = toLiteralTopLevelJsonPath(key);
                 LambdaQueryWrapper<CiInstance> q = new LambdaQueryWrapper<CiInstance>()
                         .eq(CiInstance::getTenantId, tenantId)
                         .eq(CiInstance::getModelId, modelId)
                         .eq(CiInstance::getIsDeleted, false)
-                        .apply("attrs ->> {0} = {1}", key, String.valueOf(v))
+                        .apply("JSON_UNQUOTE(JSON_EXTRACT(attrs, {0})) = {1}", jsonPath, String.valueOf(v))
                         .last("LIMIT 1");
                 CiInstance hit = ciInstanceMapper.selectOne(q);
                 if (hit != null) return hit.getId();
@@ -277,6 +278,14 @@ public class JsonImportService {
                 .last("LIMIT 1");
         CiInstance hit = ciInstanceMapper.selectOne(q);
         return hit != null ? hit.getId() : null;
+    }
+
+    public static String toLiteralTopLevelJsonPath(String key) {
+        if (key == null || key.isEmpty()) {
+            throw new IllegalArgumentException("JSON 唯一键字段名不能为空");
+        }
+        String escaped = key.replace("\\", "\\\\").replace("\"", "\\\"");
+        return "$.\"" + escaped + "\"";
     }
 
     private List<String> parseUniqueKeys(String uniqueKeyFields) {

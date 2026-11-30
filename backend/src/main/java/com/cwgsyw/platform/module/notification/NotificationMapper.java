@@ -10,13 +10,12 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface NotificationMapper extends BaseMapper<NotificationMessage> {
     @Insert("""
-        INSERT INTO notification_message
+        INSERT IGNORE INTO notification_message
           (tenant_id, user_id, title, content, type, ref_type, ref_id, dedupe_key,
            is_read, created_at)
         VALUES
           (#{tenantId}, #{userId}, #{title}, #{content}, #{type}, #{refType}, #{refId}, #{dedupeKey},
-           FALSE, NOW())
-        ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+           0, NOW())
         """)
     int insertIdempotent(@Param("tenantId") String tenantId, @Param("userId") Long userId,
                          @Param("title") String title, @Param("content") String content,

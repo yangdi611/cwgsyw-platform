@@ -115,17 +115,17 @@ public class ImpactAnalysisService {
         return """
             WITH RECURSIVE impact AS (
                 SELECT id, src_id, dst_id, def_id, %s AS node_id,
-                       ARRAY[?, %s]::bigint[] AS path, 1 AS depth
+                       CAST(CONCAT(',', ?, ',', %s, ',') AS CHAR(4000)) AS path, 1 AS depth
                 FROM ci_instance_rel
                 WHERE %s
-                  AND NOT is_deleted AND tenant_id = ?
+                  AND is_deleted = 0 AND tenant_id = ?
                 UNION ALL
                 SELECT r.id, r.src_id, r.dst_id, r.def_id, %s,
-                       i.path || %s, i.depth + 1
+                       CONCAT(i.path, %s, ','), i.depth + 1
                 FROM ci_instance_rel r
                 INNER JOIN impact i ON %s
-                WHERE i.depth < ? AND NOT r.is_deleted AND r.tenant_id = ?
-                  AND NOT (%s = ANY(i.path))
+                WHERE i.depth < ? AND r.is_deleted = 0 AND r.tenant_id = ?
+                  AND LOCATE(CONCAT(',', %s, ','), i.path) = 0
             )
             SELECT DISTINCT src_id AS src, dst_id AS dst, def_id AS kind, node_id, depth
             FROM impact

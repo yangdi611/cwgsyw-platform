@@ -487,6 +487,7 @@ public class WikiPageService {
 
     private void ensureSiblingTitleAvailable(String tenantId, Long spaceId, Long parentId,
                                              String title, Long currentPageId) {
+        pageMapper.lockSiblingTitle(tenantId, spaceId, parentId, title);
         LambdaQueryWrapper<WikiPage> query = new LambdaQueryWrapper<WikiPage>()
                 .eq(WikiPage::getTenantId, tenantId)
                 .eq(WikiPage::getSpaceId, spaceId)

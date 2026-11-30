@@ -30,9 +30,9 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
- * 数据库 + MinIO 备份/恢复。
- * 备份产物为 tar.gz：根含 dump.sql（pg_dump 全库）+ minio/&lt;bucket&gt;/&lt;objectKey&gt;。
- * pg_dump/psql/tar 由后端镜像（Dockerfile 中 postgresql16-client + tar）提供。
+ * 数据库 + MinIO 备份/恢复（OceanBase CE MySQL 模式）。
+ * 备份产物为 tar.gz：根含 dump.sql（mysqldump 全库表/数据/存储过程）+ triggers.sql（SHOW CREATE TRIGGER 导出）+ minio/&lt;bucket&gt;/&lt;objectKey&gt;。
+ * mysqldump/mysql/tar 由后端镜像（Dockerfile 中 Oracle MySQL 8 mysql-client + tar）提供。
  */
 @Service
 @RequiredArgsConstructor
@@ -40,8 +40,8 @@ import java.util.stream.Stream;
 public class BackupService {
 
     private static final String TAR_COMMAND = "/bin/tar";
-    private static final String PG_DUMP_COMMAND = "/usr/bin/pg_dump";
-    private static final String PSQL_COMMAND = "/usr/bin/psql";
+    private static final String MYSQLDUMP_COMMAND = "/usr/bin/mysqldump";
+    private static final String MYSQL_COMMAND = "/usr/bin/mysql";
 
     private final BackupMapper backupMapper;
     private final AuditLogMapper auditLogMapper;
@@ -97,24 +97,32 @@ public class BackupService {
         return vo;
     }
 
-    // ===== JDBC URL parsing: jdbc:postgresql://host:port/dbname?params =====
+    // ===== JDBC URL parsing: jdbc:mysql://host:port/dbname?params or jdbc:oceanbase://host:port/dbname =====
 
-    private String pgHost() {
+    String dbHost() {
         return stripPrefix().split("/", 2)[0].split(":")[0];
     }
 
-    private String pgPort() {
+    String dbPort() {
         String[] hp = stripPrefix().split("/", 2)[0].split(":");
-        return hp.length > 1 ? hp[1] : "5432";
+        return hp.length > 1 ? hp[1] : "2881";
     }
 
-    private String pgDb() {
+    String dbName() {
         String[] parts = stripPrefix().split("/", 2);
         return parts.length > 1 ? parts[1].split("[?]")[0] : "";
     }
 
     private String stripPrefix() {
-        return jdbcUrl.substring("jdbc:postgresql://".length());
+        if (jdbcUrl == null) {
+            throw new IllegalStateException("spring.datasource.url 未配置");
+        }
+        for (String prefix : List.of("jdbc:mysql://", "jdbc:oceanbase://", "jdbc:mariadb://", "jdbc:postgresql://")) {
+            if (jdbcUrl.startsWith(prefix)) {
+                return jdbcUrl.substring(prefix.length());
+            }
+        }
+        throw new IllegalArgumentException("不支持的数据源 URL: " + jdbcUrl);
     }
 
     // ===== upload & import =====
@@ -181,8 +189,9 @@ public class BackupService {
             Files.createDirectories(Paths.get(backupDir));
             work = Files.createTempDirectory(Paths.get(backupDir), "tmp-");
 
-            // 1) pg_dump → dump.sql
+            // 1) mysqldump (tables + data + routines) → dump.sql, SHOW CREATE TRIGGER → triggers.sql
             dumpDatabase(work.resolve("dump.sql"));
+            dumpTriggers(work.resolve("triggers.sql"));
             // 2) MinIO objects → minio/<bucket>/<key>
             dumpMinio(work.resolve("minio"));
             // 3) tar -czf <backupDir>/<fileName> -C work .
@@ -221,14 +230,134 @@ public class BackupService {
     }
 
     private void dumpDatabase(Path target) throws IOException, InterruptedException {
-        ProcessBuilder pb = new ProcessBuilder(
-                PG_DUMP_COMMAND, "-h", pgHost(), "-p", pgPort(), "-U", dbUser,
-                "--clean", "--if-exists", "--no-owner", "--no-acl",
+        String db = dbName();
+        List<String> cmd = buildMysqlDumpCommand(dbHost(), dbPort(), dbUser, db, target.toString());
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        if (dbPassword != null && !dbPassword.isEmpty()) {
+            pb.environment().put("MYSQL_PWD", dbPassword);
+        }
+        runProcess(pb, "mysqldump");
+    }
+
+    static List<String> buildMysqlDumpCommand(String host, String port, String user, String db, String resultFile) {
+        return List.of(
+                MYSQLDUMP_COMMAND,
+                "-h", host, "-P", port, "-u", user,
+                "--single-transaction",
+                "--skip-lock-tables",
+                "--skip-triggers",
+                "--routines",
+                "--set-gtid-purged=OFF",
+                "--column-statistics=0",
+                "--hex-blob",
+                "--default-character-set=utf8mb4",
                 // backup_record 是备份目录自身，不参与备份/恢复，否则恢复会回滚目录
-                "--exclude-table=backup_record",
-                "-f", target.toString(), pgDb());
-        pb.environment().put("PGPASSWORD", dbPassword);
-        runProcess(pb, "pg_dump");
+                "--ignore-table=" + db + ".backup_record",
+                "--result-file=" + resultFile,
+                db
+        );
+    }
+
+    private void dumpTriggers(Path target) throws IOException, InterruptedException {
+        String db = dbName();
+        String namesOut = runMysqlQuery(
+                "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() ORDER BY TRIGGER_NAME");
+        StringBuilder sb = new StringBuilder();
+        sb.append("DELIMITER //\n");
+        for (String line : namesOut.split("\\R")) {
+            String name = line.trim();
+            if (name.isEmpty() || !name.matches("^[a-zA-Z0-9_]+$")) {
+                continue;
+            }
+            String showOut = runMysqlQuery("SHOW CREATE TRIGGER `" + name + "`");
+            String createStmt = extractTriggerCreateStatement(showOut);
+            if (createStmt != null && !createStmt.isBlank()) {
+                sb.append("DROP TRIGGER IF EXISTS `").append(name).append("` //\n");
+                sb.append(createStmt.trim()).append(" //\n");
+            }
+        }
+        sb.append("DELIMITER ;\n");
+        Files.writeString(target, sb.toString());
+    }
+
+    static String extractTriggerCreateStatement(String tabSeparatedRow) {
+        if (tabSeparatedRow == null || tabSeparatedRow.isBlank()) {
+            return null;
+        }
+        // mysql -N -s -r returns: Trigger\tsql_mode\tSQL Original Statement\tcharset...
+        String[] parts = tabSeparatedRow.split("\t");
+        if (parts.length >= 3) {
+            return parts[2];
+        }
+        return null;
+    }
+
+    private String runMysqlQuery(String sql) throws IOException, InterruptedException {
+        ProcessBuilder pb = new ProcessBuilder(
+                MYSQL_COMMAND, "-h", dbHost(), "-P", dbPort(), "-u", dbUser,
+                "--default-character-set=utf8mb4", "-N", "-s", "-r", "-D", dbName(), "-e", sql);
+        if (dbPassword != null && !dbPassword.isEmpty()) {
+            pb.environment().put("MYSQL_PWD", dbPassword);
+        }
+        pb.redirectErrorStream(false);
+        Process p = pb.start();
+        String out;
+        String err;
+        try (InputStream is = p.getInputStream(); InputStream es = p.getErrorStream()) {
+            out = new String(is.readAllBytes());
+            err = new String(es.readAllBytes());
+        }
+        int code = p.waitFor();
+        if (code != 0) {
+            throw new IOException("mysql 查询退出码 " + code + ": " + truncate(err, 500));
+        }
+        return out;
+    }
+
+    private void dropExistingRoutines() throws IOException, InterruptedException {
+        String routinesOut = runMysqlQuery(
+                "SELECT ROUTINE_TYPE, ROUTINE_NAME FROM information_schema.ROUTINES " +
+                "WHERE ROUTINE_SCHEMA = DATABASE() ORDER BY ROUTINE_TYPE, ROUTINE_NAME");
+        String dropSql = buildDropRoutinesSql(routinesOut);
+        if (!dropSql.isBlank()) {
+            runMysqlQuery(dropSql);
+        }
+    }
+
+    static String buildDropRoutinesSql(String routinesTabOutput) {
+        if (routinesTabOutput == null || routinesTabOutput.isBlank()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String line : routinesTabOutput.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String[] parts = trimmed.split("\t");
+            if (parts.length < 2) {
+                continue;
+            }
+            String type = parts[0].trim().toUpperCase();
+            String name = parts[1].trim();
+            if ((!"PROCEDURE".equals(type) && !"FUNCTION".equals(type))
+                    || !name.matches("^[a-zA-Z0-9_]+$")) {
+                continue;
+            }
+            sb.append("DROP ").append(type).append(" IF EXISTS `").append(name).append("`;\n");
+        }
+        return sb.toString();
+    }
+
+    private void replaySqlFile(Path sqlFile, String label) throws IOException, InterruptedException {
+        ProcessBuilder pb = new ProcessBuilder(
+                MYSQL_COMMAND, "-h", dbHost(), "-P", dbPort(), "-u", dbUser,
+                "--default-character-set=utf8mb4", dbName());
+        if (dbPassword != null && !dbPassword.isEmpty()) {
+            pb.environment().put("MYSQL_PWD", dbPassword);
+        }
+        pb.redirectInput(sqlFile.toFile());
+        runProcess(pb, label);
     }
 
     private void dumpMinio(Path minioRoot) throws Exception {
@@ -273,14 +402,16 @@ public class BackupService {
             work = Files.createTempDirectory(Paths.get(backupDir), "restore-");
             // 1) extract
             runProcess(new ProcessBuilder(TAR_COMMAND, "-xzf", archive.toString(), "-C", work.toString()), null);
-            // 2) restore DB (dump 含 --clean --if-exists，单事务回放)
+            // 2) restore DB (drop existing routines so in-place live restore never fails on duplicate CREATE PROCEDURE,
+            //    then replay tables + data + routines from dump.sql, then triggers from triggers.sql)
             Path dump = work.resolve("dump.sql");
             if (Files.exists(dump)) {
-                ProcessBuilder pb = new ProcessBuilder(
-                        PSQL_COMMAND, "-h", pgHost(), "-p", pgPort(), "-U", dbUser,
-                        "-d", pgDb(), "-v", "ON_ERROR_STOP=0", "-f", dump.toString());
-                pb.environment().put("PGPASSWORD", dbPassword);
-                runProcess(pb, "psql");
+                dropExistingRoutines();
+                replaySqlFile(dump, "mysql(dump.sql)");
+            }
+            Path triggers = work.resolve("triggers.sql");
+            if (Files.exists(triggers)) {
+                replaySqlFile(triggers, "mysql(triggers.sql)");
             }
             // 3) restore MinIO objects
             Path minioRoot = work.resolve("minio");

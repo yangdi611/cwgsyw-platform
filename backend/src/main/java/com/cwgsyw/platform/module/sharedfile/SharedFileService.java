@@ -97,7 +97,7 @@ public class SharedFileService {
             total = fileMapper.selectCount(new LambdaQueryWrapper<SharedFile>()
                     .eq(SharedFile::getTenantId, tenantId)
                     .and(w -> w.isNull(SharedFile::getSourceType).or().ne(SharedFile::getSourceType, "wiki_page"))
-                    .apply("to_tsvector('simple', name) @@ plainto_tsquery('simple', {0})", keyword));
+                    .apply("LOWER(name) LIKE CONCAT('%', LOWER({0}), '%')", keyword));
             result = fileMapper.searchByKeyword(new Page<>(page, size, false), tenantId, keyword);
         } else {
             LambdaQueryWrapper<SharedFile> qw = new LambdaQueryWrapper<SharedFile>()

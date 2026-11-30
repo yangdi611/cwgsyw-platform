@@ -698,10 +698,10 @@ public class WorkflowService {
             jdbcTemplate.update("UPDATE ACT_RE_PROCDEF SET KEY_ = ? WHERE KEY_ = ?", newKey, oldKey);
             // Update XML process id in byte arrays for all versions
             jdbcTemplate.update(
-                "UPDATE ACT_GE_BYTEARRAY SET BYTES_ = REPLACE(BYTES_, " +
-                "('<bpmn:process id=\"' || ? || '\"'), ('<bpmn:process id=\"' || ? || '\"')) " +
+                "UPDATE ACT_GE_BYTEARRAY SET BYTES_ = CONVERT(REPLACE(CONVERT(BYTES_ USING utf8mb4), " +
+                "CONCAT('<bpmn:process id=\"', ?, '\"'), CONCAT('<bpmn:process id=\"', ?, '\"')) USING binary) " +
                 "WHERE DEPLOYMENT_ID_ IN (SELECT DEPLOYMENT_ID_ FROM ACT_RE_PROCDEF WHERE KEY_ = ?) " +
-                "AND NAME_ LIKE '%.bpmn20.xml'", newKey, oldKey, newKey);
+                "AND NAME_ LIKE '%.bpmn20.xml'", oldKey, newKey, newKey);
         }
 
         // Refresh and return the updated definition
