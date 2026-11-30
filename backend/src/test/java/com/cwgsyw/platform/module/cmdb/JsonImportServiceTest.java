@@ -80,4 +80,14 @@ class JsonImportServiceTest {
         assertEquals("baseline_replace", service.normalizeMode("baseline_replace"));
         assertThrows(IllegalArgumentException.class, () -> service.normalizeMode("bogus"));
     }
+
+    @Test
+    void toLiteralTopLevelJsonPath_quotesSpecialCharactersAsLiteralKey() {
+        assertEquals("$.\"inner_ip\"", JsonImportService.toLiteralTopLevelJsonPath("inner_ip"));
+        assertEquals("$.\"net.ip\"", JsonImportService.toLiteralTopLevelJsonPath("net.ip"));
+        assertEquals("$.\"nics[0]\"", JsonImportService.toLiteralTopLevelJsonPath("nics[0]"));
+        assertEquals("$.\"a\\\"b\\\\c\"", JsonImportService.toLiteralTopLevelJsonPath("a\"b\\c"));
+        assertThrows(IllegalArgumentException.class, () -> JsonImportService.toLiteralTopLevelJsonPath(null));
+        assertThrows(IllegalArgumentException.class, () -> JsonImportService.toLiteralTopLevelJsonPath(""));
+    }
 }

@@ -76,8 +76,9 @@ public interface SpatialRuntimeMapper {
                    COUNT(*) AS device_count,
                    COALESCE(SUM(GREATEST(0,
                        LEAST(COALESCE(CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(rack.attrs, '$.rack_height_u')), '') AS SIGNED), 42),
-                             CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(member.attrs, '$.u_end')), '') AS SIGNED))
-                       - GREATEST(1, CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(member.attrs, '$.u_start')), '') AS SIGNED)) + 1)), 0) AS used_u
+                             COALESCE(CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(member.attrs, '$.u_end')), '') AS SIGNED),
+                                      COALESCE(CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(rack.attrs, '$.rack_height_u')), '') AS SIGNED), 42)))
+                       - GREATEST(1, COALESCE(CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(member.attrs, '$.u_start')), '') AS SIGNED), 1)) + 1)), 0) AS used_u
             FROM ci_instance_rel rel
             JOIN ci_instance rack ON rack.id = rel.src_id AND rack.tenant_id = rel.tenant_id AND rack.is_deleted = 0
             JOIN ci_instance member ON member.id = rel.dst_id AND member.tenant_id = rel.tenant_id AND member.is_deleted = 0
