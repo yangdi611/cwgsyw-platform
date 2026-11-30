@@ -57,7 +57,7 @@ public final class OceanBaseTestSupport {
     }
 
     public static String user() {
-        return envOrDefault("OB_TEST_USER", "root@cwgsyw");
+        return envOrDefault("OB_TEST_USER", "root");
     }
 
     public static String password() {

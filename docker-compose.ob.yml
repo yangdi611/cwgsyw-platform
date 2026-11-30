@@ -16,7 +16,7 @@ services:
     ports:
       - "${OB_PORT:-12881}:2881"
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=\"${OB_PASSWORD:-}\" mysql -h127.0.0.1 -P2881 -uroot -e 'SELECT 1' >/dev/null 2>&1"]
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$ROOT_PASSWORD" mysql -h127.0.0.1 -P2881 -uroot -e "SELECT 1" >/dev/null 2>&1']
       interval: 10s
       timeout: 5s
       retries: 15
