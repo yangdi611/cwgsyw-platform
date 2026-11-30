@@ -3,6 +3,7 @@ package com.cwgsyw.platform.module.sharedfile;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.cwgsyw.platform.common.lock.AdvisoryLockService;
 import com.cwgsyw.platform.module.sharedfile.entity.SharedFile;
 import org.apache.ibatis.annotations.*;
 import java.util.List;
@@ -10,11 +11,17 @@ import java.util.List;
 @Mapper
 public interface SharedFileMapper extends BaseMapper<SharedFile> {
 
-    @Select("""
-            SELECT 1
-            FROM (SELECT pg_advisory_xact_lock(hashtext(#{lockKey}))) AS locked
-            """)
-    int lockActiveNormalizedName(@Param("lockKey") String lockKey);
+    @Insert("INSERT IGNORE INTO app_advisory_lock (lock_key) VALUES (#{lockKey})")
+    int ensureFileLockRow(@Param("lockKey") String lockKey);
+
+    @Select("SELECT 1 FROM app_advisory_lock WHERE lock_key = #{lockKey} FOR UPDATE")
+    int selectFileLockRow(@Param("lockKey") String lockKey);
+
+    default int lockActiveNormalizedName(String lockKey) {
+        String key = AdvisoryLockService.normalizeKey("shared-file:" + lockKey);
+        ensureFileLockRow(key);
+        return selectFileLockRow(key);
+    }
 
     @Results(id = "sharedFileMap", value = {
         @Result(column = "id", property = "id"),
@@ -42,7 +49,7 @@ public interface SharedFileMapper extends BaseMapper<SharedFile> {
                                    @Param("tenantId") String tenantId,
                                    @Param("folderId") Long folderId);
 
-    @Select("SELECT * FROM shared_file WHERE tenant_id = #{tenantId} AND is_deleted = FALSE AND (source_type IS NULL OR source_type <> 'wiki_page') AND to_tsvector('simple', name) @@ plainto_tsquery('simple', #{keyword}) ORDER BY created_at DESC")
+    @Select("SELECT * FROM shared_file WHERE tenant_id = #{tenantId} AND is_deleted = 0 AND (source_type IS NULL OR source_type <> 'wiki_page') AND LOWER(name) LIKE CONCAT('%', LOWER(#{keyword}), '%') ORDER BY created_at DESC")
     @ResultMap("sharedFileMap")
     Page<SharedFile> searchByKeyword(Page<SharedFile> page,
                                       @Param("tenantId") String tenantId,

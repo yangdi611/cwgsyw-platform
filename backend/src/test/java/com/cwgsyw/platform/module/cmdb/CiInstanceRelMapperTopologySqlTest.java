@@ -15,7 +15,7 @@ class CiInstanceRelMapperTopologySqlTest {
         Method method = CiInstanceRelMapper.class.getMethod("findTopologyEdges", Long.class, String.class, int.class);
         String sql = String.join("\n", method.getAnnotation(Select.class).value());
 
-        assertThat(sql).contains("current_id", "visited_ids", "= ANY(t.visited_ids)");
+        assertThat(sql).contains("current_id", "visited_ids", "LOCATE(CONCAT(',',", "t.visited_ids) = 0");
         assertThat(sql).contains("INNER JOIN topo t ON (r.src_id = t.current_id OR r.dst_id = t.current_id)");
     }
 }

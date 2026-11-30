@@ -256,7 +256,7 @@ public class WikiManualSeeder implements ApplicationRunner {
                 + "owner_user_id = COALESCE(owner_user_id, ?), "
                 + "owner_group_id = COALESCE(owner_group_id, ?), permission_mode = ?, updated_at = NOW() "
                 + "WHERE id = ? AND tenant_id = ? AND NOT is_deleted "
-                + "AND (owner_user_id IS NULL OR owner_group_id IS NULL OR permission_mode IS DISTINCT FROM ?)",
+                + "AND (owner_user_id IS NULL OR owner_group_id IS NULL OR NOT (permission_mode <=> ?))",
             ownership.userId(), ownership.groupId(), permissionMode, resourceId, TENANT, permissionMode);
     }
 

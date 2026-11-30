@@ -15,6 +15,7 @@ public class SpatialVersionAsset {
     private String tenantId;
     private Long layoutVersionId;
     private Long assetId;
+    @TableField("`usage`")
     private String usage;
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;

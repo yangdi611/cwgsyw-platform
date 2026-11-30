@@ -27,29 +27,30 @@ public interface CiInstanceRelMapper extends BaseMapper<CiInstanceRel> {
     @Select("""
         WITH RECURSIVE
         params AS (
-            SELECT #{rootId}::bigint AS p_root_id,
-                   #{tenantId}::varchar AS p_tenant_id,
-                   #{maxDepth}::int AS p_max_depth
+            SELECT CAST(#{rootId} AS SIGNED) AS p_root_id,
+                   #{tenantId} AS p_tenant_id,
+                   CAST(#{maxDepth} AS SIGNED) AS p_max_depth
         ),
         topo AS (
             SELECT r.id, r.src_id, r.dst_id, r.def_id, 0 AS depth,
                    CASE WHEN r.src_id = p.p_root_id THEN r.dst_id ELSE r.src_id END AS current_id,
-                   ARRAY[p.p_root_id, CASE WHEN r.src_id = p.p_root_id THEN r.dst_id ELSE r.src_id END] AS visited_ids
-            FROM ci_instance_rel r, params p
+                   CAST(CONCAT(',', p.p_root_id, ',', CASE WHEN r.src_id = p.p_root_id THEN r.dst_id ELSE r.src_id END, ',') AS CHAR(4000)) AS visited_ids
+            FROM ci_instance_rel r
+            INNER JOIN params p ON 1 = 1
             WHERE (r.src_id = p.p_root_id OR r.dst_id = p.p_root_id)
-              AND NOT r.is_deleted
+              AND r.is_deleted = 0
               AND r.tenant_id = p.p_tenant_id
             UNION ALL
             SELECT r.id, r.src_id, r.dst_id, r.def_id, t.depth + 1,
                    CASE WHEN r.src_id = t.current_id THEN r.dst_id ELSE r.src_id END AS current_id,
-                   t.visited_ids || CASE WHEN r.src_id = t.current_id THEN r.dst_id ELSE r.src_id END AS visited_ids
+                   CONCAT(t.visited_ids, CASE WHEN r.src_id = t.current_id THEN r.dst_id ELSE r.src_id END, ',') AS visited_ids
             FROM ci_instance_rel r
             INNER JOIN topo t ON (r.src_id = t.current_id OR r.dst_id = t.current_id)
-            INNER JOIN params p ON true
+            INNER JOIN params p ON 1 = 1
             WHERE t.depth < p.p_max_depth
-              AND NOT r.is_deleted
+              AND r.is_deleted = 0
               AND r.tenant_id = p.p_tenant_id
-              AND NOT (CASE WHEN r.src_id = t.current_id THEN r.dst_id ELSE r.src_id END = ANY(t.visited_ids))
+              AND LOCATE(CONCAT(',', CASE WHEN r.src_id = t.current_id THEN r.dst_id ELSE r.src_id END, ','), t.visited_ids) = 0
         )
         SELECT DISTINCT id, src_id AS srcInstanceId, dst_id AS dstInstanceId, def_id AS defId
         FROM topo
@@ -58,63 +59,46 @@ public interface CiInstanceRelMapper extends BaseMapper<CiInstanceRel> {
                                           @Param("tenantId") String tenantId,
                                           @Param("maxDepth") int maxDepth);
 
-    /**
-     * Aggregate worker-node capacity for a resource_pool instance.
-     *
-     * Counts and sums host CIs reachable through `host belong resource_pool`
-     * relations, filtered by host.attrs.node_role='worker'. CPU/memory totals
-     * come from host.attrs.cpu_cores and host.attrs.mem_gb (host built-in
-     * attributes). Returns columns:
-     *   worker_count            BIGINT — all workers in pool
-     *   schedulable_worker_count BIGINT — workers with scheduling_state='schedulable' (or unset)
-     *   worker_cpu_cores        BIGINT — sum of cpu_cores across all workers
-     *   worker_memory_gb        BIGINT — sum of mem_gb across all workers
-     */
     @Select("""
         SELECT
-          COUNT(*) FILTER (WHERE COALESCE(h.attrs->>'node_role','worker') = 'worker') AS worker_count,
-          COUNT(*) FILTER (WHERE COALESCE(h.attrs->>'node_role','worker') = 'worker'
-                             AND COALESCE(h.attrs->>'scheduling_state','schedulable') = 'schedulable') AS schedulable_worker_count,
-          COALESCE(SUM((h.attrs->>'cpu_cores')::int) FILTER (WHERE COALESCE(h.attrs->>'node_role','worker') = 'worker'), 0) AS worker_cpu_cores,
-          COALESCE(SUM((h.attrs->>'mem_gb')::int) FILTER (WHERE COALESCE(h.attrs->>'node_role','worker') = 'worker'), 0) AS worker_memory_gb
+          COALESCE(SUM(CASE WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(h.attrs, '$.node_role')), 'worker') = 'worker' THEN 1 ELSE 0 END), 0) AS worker_count,
+          COALESCE(SUM(CASE WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(h.attrs, '$.node_role')), 'worker') = 'worker'
+                             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(h.attrs, '$.scheduling_state')), 'schedulable') = 'schedulable' THEN 1 ELSE 0 END), 0) AS schedulable_worker_count,
+          COALESCE(SUM(CASE WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(h.attrs, '$.node_role')), 'worker') = 'worker'
+                            THEN CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(h.attrs, '$.cpu_cores')), '') AS SIGNED) ELSE 0 END), 0) AS worker_cpu_cores,
+          COALESCE(SUM(CASE WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(h.attrs, '$.node_role')), 'worker') = 'worker'
+                            THEN CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(h.attrs, '$.mem_gb')), '') AS SIGNED) ELSE 0 END), 0) AS worker_memory_gb
         FROM ci_instance_rel r
-        JOIN ci_association_def d ON d.def_id = r.def_id AND NOT d.is_deleted
-        JOIN ci_instance h ON h.id = r.src_id AND NOT h.is_deleted
+        JOIN ci_association_def d ON d.def_id = r.def_id AND d.is_deleted = 0
+        JOIN ci_instance h ON h.id = r.src_id AND h.is_deleted = 0
         WHERE r.dst_id = #{poolId}
           AND r.tenant_id = #{tenantId}
-          AND NOT r.is_deleted
+          AND r.is_deleted = 0
           AND d.def_id = 'host_belong_resource_pool'
         """)
     java.util.Map<String, Object> aggregateResourcePoolWorkers(@Param("poolId") Long poolId,
                                                                @Param("tenantId") String tenantId);
 
-    /**
-     * 机柜成员查询（spec §5.1）：返回 rack 实例通过 {@code rack_contains_*} 边直连的所有设备，
-     * 含设备 U 位（attrs.u_start/u_end）、资产编号、模型配色/显示名。
-     *
-     * <p>U 位用 {@code NULLIF(...,'')::int} 防空串转换异常；未登记 U 位的设备 u_start/u_end 为 null，
-     * 由 Service 归入「未定位」并产生 missing_u 告警。仅取 rack 作为 src 的边（方向天然匹配，§5.5）。
-     */
     @Select("""
-        SELECT i.id                                       AS id,
-               i.model_id                                 AS modelId,
-               i.name                                     AS name,
-               i.status                                   AS status,
-               m.color                                    AS modelColor,
-               m.display_name                             AS modelName,
-               NULLIF(i.attrs->>'u_start','')::int        AS uStart,
-               NULLIF(i.attrs->>'u_end','')::int          AS uEnd,
-               i.attrs->>'asset_no'                       AS assetNo,
-               i.attrs->>'inner_ip'                       AS innerIp,
-               i.attrs->>'sn'                             AS sn
+        SELECT i.id                                                                            AS id,
+               i.model_id                                                                      AS modelId,
+               i.name                                                                          AS name,
+               i.status                                                                        AS status,
+               m.color                                                                         AS modelColor,
+               m.display_name                                                                  AS modelName,
+               CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(i.attrs, '$.u_start')), '') AS SIGNED)    AS uStart,
+               CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(i.attrs, '$.u_end')), '') AS SIGNED)      AS uEnd,
+               JSON_UNQUOTE(JSON_EXTRACT(i.attrs, '$.asset_no'))                               AS assetNo,
+               JSON_UNQUOTE(JSON_EXTRACT(i.attrs, '$.inner_ip'))                               AS innerIp,
+               JSON_UNQUOTE(JSON_EXTRACT(i.attrs, '$.sn'))                                     AS sn
         FROM ci_instance_rel r
-        JOIN ci_instance i ON i.id = r.dst_id AND NOT i.is_deleted
-        JOIN ci_model m ON m.tenant_id = r.tenant_id AND m.model_id = i.model_id AND NOT m.is_deleted
+        JOIN ci_instance i ON i.id = r.dst_id AND i.is_deleted = 0
+        JOIN ci_model m ON m.tenant_id = r.tenant_id AND m.model_id = i.model_id AND m.is_deleted = 0
         WHERE r.src_id = #{rackId}
           AND r.tenant_id = #{tenantId}
-          AND NOT r.is_deleted
+          AND r.is_deleted = 0
           AND r.def_id LIKE 'rack_contains_%'
-        ORDER BY uStart NULLS LAST, i.name
+        ORDER BY (uStart IS NULL) ASC, uStart ASC, i.name
         """)
     List<com.cwgsyw.platform.module.cmdb.dto.rack.RackMemberRow> findRackMembers(
             @Param("rackId") Long rackId, @Param("tenantId") String tenantId);

@@ -14,17 +14,21 @@ import java.util.Map;
 public interface AuditLogMapper extends BaseMapper<AuditLog> {
 
     @Select("""
+        <script>
         SELECT * FROM audit_log
         WHERE tenant_id = #{tenantId}
-          AND (#{module}::varchar IS NULL OR module = #{module}::varchar)
-          AND (#{action}::varchar IS NULL OR action = #{action}::varchar)
-          AND (#{operatorId}::bigint IS NULL OR operator_id = #{operatorId}::bigint)
-          AND (#{keyword}::varchar IS NULL OR remark ILIKE CONCAT('%', #{keyword}::varchar, '%')
-               OR target_type ILIKE CONCAT('%', #{keyword}::varchar, '%')
-               OR CAST(target_id AS varchar) ILIKE CONCAT('%', #{keyword}::varchar, '%'))
-          AND (#{startDate}::varchar IS NULL OR created_at >= #{startDate}::timestamp)
-          AND (#{endDate}::varchar IS NULL OR created_at < (#{endDate}::date + INTERVAL '1 day')::timestamp)
+          <if test='module != null and module != ""'>AND module = #{module}</if>
+          <if test='action != null and action != ""'>AND action = #{action}</if>
+          <if test='operatorId != null'>AND operator_id = #{operatorId}</if>
+          <if test='keyword != null and keyword != ""'>
+            AND (LOWER(remark) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+              OR LOWER(target_type) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+              OR CAST(target_id AS CHAR) LIKE CONCAT('%', #{keyword}, '%'))
+          </if>
+          <if test='startDate != null and startDate != ""'>AND created_at &gt;= CAST(#{startDate} AS DATETIME)</if>
+          <if test='endDate != null and endDate != ""'>AND created_at &lt; DATE_ADD(CAST(#{endDate} AS DATE), INTERVAL 1 DAY)</if>
         ORDER BY created_at DESC
+        </script>
         """)
     Page<AuditLog> queryPage(Page<AuditLog> page,
                               @Param("tenantId")   String tenantId,
@@ -61,8 +65,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLog> {
           <if test='targetId != null'>AND al.target_id = #{targetId}</if>
           <if test='action != null'>AND al.action = #{action}</if>
           <if test='operatorId != null'>AND al.operator_id = #{operatorId}</if>
-          <if test='fromDate != null'>AND al.created_at &gt; #{fromDate}::timestamp</if>
-          <if test='toDate != null'>AND al.created_at &lt; #{toDate}::timestamp</if>
+          <if test='fromDate != null'>AND al.created_at &gt; CAST(#{fromDate} AS DATETIME)</if>
+          <if test='toDate != null'>AND al.created_at &lt; CAST(#{toDate} AS DATETIME)</if>
         ORDER BY al.created_at DESC
         </script>
         """)
@@ -86,7 +90,7 @@ public interface AuditLogMapper extends BaseMapper<AuditLog> {
               #{t}
             </foreach>
           </if>
-          <if test='fromDate != null'>AND al.created_at &gt;= #{fromDate}::timestamp</if>
+          <if test='fromDate != null'>AND al.created_at &gt;= CAST(#{fromDate} AS DATETIME)</if>
         ORDER BY al.created_at DESC
         </script>
         """)
@@ -100,8 +104,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLog> {
         FROM audit_log
         WHERE module = 'cmdb' AND target_type = 'ci_instance'
           AND tenant_id = #{tenantId}
-          AND created_at &gt;= #{fromDate}::timestamp
-          AND created_at &lt; #{toDate}::timestamp
+          AND created_at &gt;= CAST(#{fromDate} AS DATETIME)
+          AND created_at &lt; CAST(#{toDate} AS DATETIME)
           <if test='modelId != null'>
             AND target_id IN (SELECT id FROM ci_instance WHERE model_id = #{modelId} AND tenant_id = #{tenantId})
           </if>
@@ -120,7 +124,7 @@ public interface AuditLogMapper extends BaseMapper<AuditLog> {
         FROM audit_log
         WHERE module = 'cmdb' AND target_type = 'ci_instance'
           AND tenant_id = #{tenantId}
-          AND created_at &gt;= #{fromDate}::timestamp
+          AND created_at &gt;= CAST(#{fromDate} AS DATETIME)
           <if test='modelId != null'>
             AND target_id IN (SELECT id FROM ci_instance WHERE model_id = #{modelId} AND tenant_id = #{tenantId})
           </if>

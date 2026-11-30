@@ -210,7 +210,7 @@ public class CiInstanceQueryService {
                 .eq(CiInstance::getTenantId, tenantId).eq(CiInstance::getIsDeleted, false)
                 .and(w -> w.like(CiInstance::getName, keyword)
                         .or()
-                        .apply("attrs::text ILIKE {0}", kw))
+                        .apply("LOWER(CAST(attrs AS CHAR)) LIKE LOWER({0})", kw))
                 .orderByDesc(CiInstance::getUpdatedAt)
                 .last("LIMIT " + size);
 

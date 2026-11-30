@@ -260,7 +260,7 @@ public class JsonImportService {
                         .eq(CiInstance::getTenantId, tenantId)
                         .eq(CiInstance::getModelId, modelId)
                         .eq(CiInstance::getIsDeleted, false)
-                        .apply("attrs ->> {0} = {1}", key, String.valueOf(v))
+                        .apply("JSON_UNQUOTE(JSON_EXTRACT(attrs, CONCAT('$.', {0}))) = {1}", key, String.valueOf(v))
                         .last("LIMIT 1");
                 CiInstance hit = ciInstanceMapper.selectOne(q);
                 if (hit != null) return hit.getId();

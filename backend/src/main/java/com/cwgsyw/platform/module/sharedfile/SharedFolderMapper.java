@@ -1,7 +1,9 @@
 package com.cwgsyw.platform.module.sharedfile;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.cwgsyw.platform.common.lock.AdvisoryLockService;
 import com.cwgsyw.platform.module.sharedfile.entity.SharedFolder;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -9,11 +11,17 @@ import java.util.List;
 
 @Mapper
 public interface SharedFolderMapper extends BaseMapper<SharedFolder> {
-    @Select("""
-            SELECT 1
-            FROM (SELECT pg_advisory_xact_lock(hashtext(#{tenantId}))) AS locked
-            """)
-    int lockFolderTree(@Param("tenantId") String tenantId);
+    @Insert("INSERT IGNORE INTO app_advisory_lock (lock_key) VALUES (#{lockKey})")
+    int ensureFolderLockRow(@Param("lockKey") String lockKey);
+
+    @Select("SELECT 1 FROM app_advisory_lock WHERE lock_key = #{lockKey} FOR UPDATE")
+    int selectFolderLockRow(@Param("lockKey") String lockKey);
+
+    default int lockFolderTree(String tenantId) {
+        String key = AdvisoryLockService.normalizeKey("shared-folder:" + tenantId);
+        ensureFolderLockRow(key);
+        return selectFolderLockRow(key);
+    }
 
     @Select("SELECT * FROM shared_folder WHERE tenant_id = #{tenantId} AND is_deleted = FALSE ORDER BY name")
     List<SharedFolder> findAllByTenant(@Param("tenantId") String tenantId);

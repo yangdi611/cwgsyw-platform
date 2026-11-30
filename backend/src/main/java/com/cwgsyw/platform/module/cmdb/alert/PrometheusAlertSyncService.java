@@ -207,7 +207,7 @@ public class PrometheusAlertSyncService implements SchedulingConfigurer {
         List<CiInstance> instances = ciInstanceMapper.selectList(
                 new LambdaQueryWrapper<CiInstance>()
                         .eq(CiInstance::getTenantId, tenantId)
-                        .apply("attrs->>'inner_ip' = {0}", ip));
+                        .apply("JSON_UNQUOTE(JSON_EXTRACT(attrs, '$.inner_ip')) = {0}", ip));
         if (!instances.isEmpty()) return instances.get(0).getId();
 
         // Also try matching by name (hostname)
