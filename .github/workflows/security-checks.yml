@@ -41,6 +41,30 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # OceanBase seekdb for the OceanBaseTestSupport integration tests (YAN-146).
+    # Image, resources and port mirror docker-compose.ob.yml.
+    services:
+      oceanbase:
+        image: oceanbase/seekdb:1.4.0-100000172026082615
+        env:
+          ROOT_PASSWORD: ""
+          MEMORY_LIMIT: 2G
+          DATAFILE_SIZE: 2G
+          DATAFILE_MAXSIZE: 10G
+          LOG_DISK_SIZE: 2G
+        ports:
+          - 12881:2881
+        options: >-
+          --health-cmd "mysql -h127.0.0.1 -P2881 -uroot -e 'SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+          --health-start-period 30s
+    env:
+      OB_TEST_HOST: 127.0.0.1
+      OB_TEST_PORT: "12881"
+      # Fail instead of silently skipping when OceanBase is unreachable.
+      OB_TEST_REQUIRED: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@d7793b545071e98d581d3bf084a51c3213318a07 # v4
@@ -49,6 +73,9 @@ jobs:
           java-version: 21
           cache: maven
       - run: mvn --batch-mode --no-transfer-progress test
+      - name: OceanBase container logs
+        if: failure()
+        run: docker logs --tail 200 "${{ job.services.oceanbase.id }}"
 
   dependency-review:
     name: Dependency review
