@@ -25,9 +25,9 @@ def detect_ob_client(container: str) -> str:
     if container not in _CLIENT_CACHE:
         res = subprocess.run(
             ["docker", "exec", container, "sh", "-c", "command -v obclient >/dev/null 2>&1 && echo obclient || echo mysql"],
-            capture_output=True, text=True, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
         )
-        _CLIENT_CACHE[container] = res.stdout.strip() or "mysql"
+        _CLIENT_CACHE[container] = res.stdout.decode("utf-8").strip() or "mysql"
     return _CLIENT_CACHE[container]
 
 
@@ -38,10 +38,10 @@ def run_ob(container: str, user: str, password: str, db: str, sql: str) -> str:
         cmd.extend(["-e", f"MYSQL_PWD={password}"])
     cmd.extend([container, client, "-h127.0.0.1", "-P2881", f"-u{user}",
                 "-D", db, "--default-character-set=utf8mb4", "-N", "-s", "-r"])
-    res = subprocess.run(cmd, input=sql, capture_output=True, text=True)
+    res = subprocess.run(cmd, input=sql.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if res.returncode != 0:
-        raise RuntimeError(f"{client} failed: {res.stderr.strip()[:1000]}")
-    return res.stdout
+        raise RuntimeError(f"{client} failed: {res.stderr.decode('utf-8', errors='replace').strip()[:1000]}")
+    return res.stdout.decode("utf-8")
 
 
 def main():

@@ -31,8 +31,8 @@ from collections import defaultdict, deque
 def psql_json(container: str, user: str, db: str, sql: str):
     wrapped = f"SELECT COALESCE(json_agg(t), '[]'::json) FROM ({sql}) t;"
     cmd = ["docker", "exec", container, "psql", "-U", user, "-d", db, "-Atq", "-c", wrapped]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    return json.loads(res.stdout.strip() or "[]")
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    return json.loads(res.stdout.decode("utf-8").strip() or "[]")
 
 
 def topo_sort_tables(tables, fks):

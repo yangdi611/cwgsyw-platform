@@ -19,10 +19,10 @@ from collections import defaultdict
 
 def run_psql(container: str, user: str, db: str, sql: str) -> str:
     cmd = ["docker", "exec", container, "psql", "-U", user, "-d", db, "-Atq", "-c", sql]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if res.returncode != 0:
-        raise RuntimeError(f"psql failed: {res.stderr.strip()}")
-    return res.stdout
+        raise RuntimeError(f"psql failed: {res.stderr.decode('utf-8', errors='replace').strip()}")
+    return res.stdout.decode("utf-8")
 
 
 def psql_json(container: str, user: str, db: str, sql: str):
