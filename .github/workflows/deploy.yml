@@ -8,6 +8,10 @@ on:
     branches: [development]      # 仅 development 分支推送触发，其他分支不构建
   workflow_dispatch: {}          # 也支持在 Actions 页面手动触发
 
+concurrency:
+  group: build-and-deploy-${{ github.ref }}
+  cancel-in-progress: false      # 串行部署，防止并发割接或重叠写同一宿主机数据卷
+
 env:
   REGISTRY: ghcr.io
   BACKEND_IMAGE: ghcr.io/yangdi611/cwgsyw-platform-backend
@@ -86,9 +90,12 @@ jobs:
             if [ ! -f "./data/.ob_seekdb_cutover_completed" ]; then
               bash scripts/ob-migration/server_cutover.sh
             else
-              if [ -f "docker-compose.prod.yml" ] && [ -n "$(docker compose -f docker-compose.prod.yml ps -q --status running postgres 2>/dev/null)" ]; then
-                echo "ERROR: PostgreSQL container is running; refusing to overwrite active PG deployment with docker-compose.prod.ob.yml" >&2
-                exit 1
+              if [ -f "docker-compose.prod.yml" ]; then
+                PG_RUNNING="$(docker compose -f docker-compose.prod.yml ps -q --status running postgres)"
+                if [ -n "$PG_RUNNING" ]; then
+                  echo "ERROR: PostgreSQL container is running; refusing to overwrite active PG deployment with docker-compose.prod.ob.yml" >&2
+                  exit 1
+                fi
               fi
               docker compose -f docker-compose.prod.ob.yml pull backend frontend
               docker compose -f docker-compose.prod.ob.yml up -d --no-build backend frontend nginx
