@@ -75,20 +75,22 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT || 22 }}
+          command_timeout: 30m
+          script_stop: true
           envs: AUTHORIZATION_DECISION_MODE
           script: |
             set -e
             cd ${{ secrets.SERVER_PROJECT_DIR }}
             git pull origin development
-            if [ ! -d "./data/seekdb" ]; then
-              echo "ERROR: ./data/seekdb not found; complete PG->seekdb cutover before deploying with docker-compose.prod.ob.yml" >&2
-              exit 1
-            fi
-            if [ -f "docker-compose.prod.yml" ] && [ -n "$(docker compose -f docker-compose.prod.yml ps -q --status running postgres 2>/dev/null)" ]; then
-              echo "ERROR: PostgreSQL container is running; refusing to overwrite active PG deployment with docker-compose.prod.ob.yml" >&2
-              exit 1
-            fi
             echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            docker compose -f docker-compose.prod.ob.yml pull backend frontend
-            docker compose -f docker-compose.prod.ob.yml up -d --no-build backend frontend nginx
+            if [ ! -f "./data/.ob_seekdb_cutover_completed" ]; then
+              bash scripts/ob-migration/server_cutover.sh
+            else
+              if [ -f "docker-compose.prod.yml" ] && [ -n "$(docker compose -f docker-compose.prod.yml ps -q --status running postgres 2>/dev/null)" ]; then
+                echo "ERROR: PostgreSQL container is running; refusing to overwrite active PG deployment with docker-compose.prod.ob.yml" >&2
+                exit 1
+              fi
+              docker compose -f docker-compose.prod.ob.yml pull backend frontend
+              docker compose -f docker-compose.prod.ob.yml up -d --no-build backend frontend nginx
+            fi
             docker image prune -f
