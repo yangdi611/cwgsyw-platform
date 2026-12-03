@@ -24,13 +24,13 @@ import sys
 def pg_json(container: str, user: str, db: str, sql: str):
     cmd = ["docker", "exec", container, "psql", "-U", user, "-d", db, "-Atq", "-c",
            f"SELECT COALESCE(json_agg(t), '[]'::json) FROM ({sql}) t;"]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    return json.loads(res.stdout.strip() or "[]")
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    return json.loads(res.stdout.decode("utf-8").strip() or "[]")
 
 
 def pg_scalar(container: str, user: str, db: str, sql: str) -> str:
     cmd = ["docker", "exec", container, "psql", "-U", user, "-d", db, "-Atq", "-c", sql]
-    return subprocess.check_output(cmd, text=True).strip()
+    return subprocess.check_output(cmd).decode("utf-8").strip()
 
 
 _CLIENT_CACHE = {}
@@ -40,9 +40,9 @@ def detect_ob_client(container: str) -> str:
     if container not in _CLIENT_CACHE:
         res = subprocess.run(
             ["docker", "exec", container, "sh", "-c", "command -v obclient >/dev/null 2>&1 && echo obclient || echo mysql"],
-            capture_output=True, text=True, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
         )
-        _CLIENT_CACHE[container] = res.stdout.strip() or "mysql"
+        _CLIENT_CACHE[container] = res.stdout.decode("utf-8").strip() or "mysql"
     return _CLIENT_CACHE[container]
 
 
@@ -53,8 +53,8 @@ def ob_query(container: str, user: str, password: str, db: str, sql: str):
         cmd.extend(["-e", f"MYSQL_PWD={password}"])
     cmd.extend([container, client, "-h127.0.0.1", "-P2881", f"-u{user}",
                 "-D", db, "--default-character-set=utf8mb4", "-N", "-s", "-r"])
-    res = subprocess.run(cmd, input=sql, capture_output=True, text=True, check=True)
-    return [ln for ln in res.stdout.splitlines() if ln.strip()]
+    res = subprocess.run(cmd, input=sql.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    return [ln for ln in res.stdout.decode("utf-8").splitlines() if ln.strip()]
 
 
 def norm_val(v):

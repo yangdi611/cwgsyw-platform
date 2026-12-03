@@ -19,10 +19,10 @@ from collections import defaultdict
 
 def run_psql(container: str, user: str, db: str, sql: str) -> str:
     cmd = ["docker", "exec", "-i", container, "psql", "-U", user, "-d", db, "-v", "ON_ERROR_STOP=1", "-Atq"]
-    res = subprocess.run(cmd, input=sql, capture_output=True, text=True)
+    res = subprocess.run(cmd, input=sql.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if res.returncode != 0:
-        raise RuntimeError(f"psql failed: {res.stderr.strip()[:1000]}")
-    return res.stdout
+        raise RuntimeError(f"psql failed: {res.stderr.decode('utf-8', errors='replace').strip()[:1000]}")
+    return res.stdout.decode("utf-8")
 
 
 def get_pg_schema(container: str, user: str, db: str):
