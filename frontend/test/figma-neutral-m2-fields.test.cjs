@@ -116,7 +116,7 @@ test('Select closes on outside pointer and list items do not overflow their over
 })
 
 test('overlay Select flips upward when the list would collide below', () => {
-  assert.match(selectSource, /function resolveSelectPlacement/)
+  assert.match(selectSource, /function resolveSelectLayout/)
   assert.match(selectSource, /spaceBelow/)
   assert.match(selectSource, /data-placement=\{overlay \? placement : undefined\}/)
   assert.match(fieldsCss, /\.cwgsyw-listbox--overlay\[data-placement="top"\]/)
@@ -125,6 +125,31 @@ test('overlay Select flips upward when the list would collide below', () => {
   assert.match(fieldsCss, /\.cwgsyw-control--sm[\s\S]*font-size: var\(--cwgsyw-font-size-label-sm\)/)
   assert.match(fieldsCss, /\.cwgsyw-control \{[\s\S]*font-size: var\(--cwgsyw-font-size-label-sm\)/)
   assert.match(fieldsCss, /button\.cwgsyw-control\.cwgsyw-control--sm/)
+})
+
+test('overlay Select caps an upward list to the room above so the first option is not clipped', () => {
+  const { resolveSelectLayout } = loadTsx('Select.tsx')
+  const clip = { top: 100, bottom: 800 }
+  const listHeight = 152 // four options
+
+  // Enough room below: open downward without a cap (unchanged behaviour).
+  assert.deepEqual(resolveSelectLayout({ top: 300, bottom: 336 }, clip, listHeight), { placement: 'bottom' })
+
+  // Near the bottom with more room above than below, but not enough for the whole list:
+  // opens upward and is capped to the room above (the reported bug lost the first option here).
+  assert.deepEqual(resolveSelectLayout({ top: 220, bottom: 256 }, { top: 100, bottom: 300 }, listHeight), {
+    placement: 'top',
+    maxHeight: 116,
+  })
+
+  // Tight on both sides: keeps the roomier side and never shrinks below one option.
+  assert.deepEqual(resolveSelectLayout({ top: 120, bottom: 156 }, { top: 100, bottom: 190 }, listHeight), {
+    placement: 'bottom',
+    maxHeight: 44,
+  })
+
+  // Enough room above: opens upward without a cap.
+  assert.deepEqual(resolveSelectLayout({ top: 700, bottom: 736 }, clip, listHeight), { placement: 'top' })
 })
 
 test('Checkbox Radio Switch keep selection semantics', () => {
