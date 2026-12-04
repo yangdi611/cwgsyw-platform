@@ -3,29 +3,50 @@ import { Icon } from './Icon'
 import { Spinner } from './Spinner'
 import type { ControlSize } from './Input'
 
-function getClipRect(node: HTMLElement): DOMRect {
+export interface VerticalBounds {
+  top: number
+  bottom: number
+}
+
+export interface SelectLayout {
+  placement: 'top' | 'bottom'
+  /** Present only when the chosen side cannot fit the whole list; caps the list so it stays inside the clip area. */
+  maxHeight?: number
+}
+
+/** Smallest list height we shrink to (about one option plus list padding), so the list never collapses entirely. */
+const MIN_LIST_HEIGHT = 44
+
+/** Vertical area that can show the list: the nearest clipping ancestor (or dialog) intersected with the viewport. */
+function getClipBounds(node: HTMLElement): VerticalBounds {
   let current: HTMLElement | null = node.parentElement
+  let rect: VerticalBounds = { top: 0, bottom: window.innerHeight }
   while (current) {
     const style = getComputedStyle(current)
     const overflowY = style.overflowY
     const clips = overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden'
     if (clips || current.getAttribute('role') === 'dialog' || current.classList.contains('cwgsyw-dialog')) {
-      return current.getBoundingClientRect()
+      rect = current.getBoundingClientRect()
+      break
     }
     current = current.parentElement
   }
-  return new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+  return { top: Math.max(rect.top, 0), bottom: Math.min(rect.bottom, window.innerHeight) }
 }
 
-function resolveSelectPlacement(root: HTMLElement, listHeight: number): 'top' | 'bottom' {
-  const trigger = root.getBoundingClientRect()
-  const clip = getClipRect(root)
-  const gap = 4
+/**
+ * Opens below when the whole list fits there; otherwise opens on the roomier side (same rule as before).
+ * When that side is still too short, the list height is capped to the room available, so the first options are
+ * scrollable instead of being clipped by the container (an upward list used to lose its first option).
+ */
+export function resolveSelectLayout(trigger: VerticalBounds, clip: VerticalBounds, listHeight: number, gap = 4): SelectLayout {
   const spaceBelow = clip.bottom - trigger.bottom - gap
   const spaceAbove = trigger.top - clip.top - gap
-  if (spaceBelow >= listHeight) return 'bottom'
-  if (spaceAbove > spaceBelow) return 'top'
-  return 'bottom'
+  if (spaceBelow >= listHeight) return { placement: 'bottom' }
+  const placement = spaceAbove > spaceBelow ? 'top' : 'bottom'
+  const room = Math.floor(placement === 'top' ? spaceAbove : spaceBelow)
+  if (room >= listHeight) return { placement }
+  return { placement, maxHeight: Math.max(room, MIN_LIST_HEIGHT) }
 }
 
 
@@ -77,15 +98,16 @@ export function Select({
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
-  const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom')
+  const [layout, setLayout] = useState<SelectLayout>({ placement: 'bottom' })
+  const placement = layout.placement
   const isOpen = open ?? uncontrolledOpen
   const selected = options.find((option) => option.value === value)
   const setOpen = useCallback((next: boolean) => {
     if (next && overlay && rootRef.current) {
       const estimated = Math.min(Math.max(options.length, 1), 5) * 36 + 8
-      setPlacement(resolveSelectPlacement(rootRef.current, estimated))
+      setLayout(resolveSelectLayout(rootRef.current.getBoundingClientRect(), getClipBounds(rootRef.current), estimated))
     } else if (!next) {
-      setPlacement('bottom')
+      setLayout({ placement: 'bottom' })
     }
     if (open == null) setUncontrolledOpen(next)
     onOpenChange?.(next)
@@ -104,7 +126,13 @@ export function Select({
 
   useLayoutEffect(() => {
     if (!isOpen || !overlay || !rootRef.current || !listRef.current) return
-    setPlacement(resolveSelectPlacement(rootRef.current, listRef.current.getBoundingClientRect().height))
+    // Measure the list at its natural (CSS-capped) height, not at a cap applied by a previous layout.
+    const list = listRef.current
+    const appliedMaxHeight = list.style.maxHeight
+    list.style.maxHeight = ''
+    const naturalHeight = list.getBoundingClientRect().height
+    list.style.maxHeight = appliedMaxHeight
+    setLayout(resolveSelectLayout(rootRef.current.getBoundingClientRect(), getClipBounds(rootRef.current), naturalHeight))
   }, [isOpen, options.length, overlay])
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
@@ -140,6 +168,7 @@ export function Select({
           id={listId}
           className={`cwgsyw-listbox${overlay ? ' cwgsyw-listbox--overlay' : ''}`}
           data-placement={overlay ? placement : undefined}
+          style={overlay && layout.maxHeight != null ? { maxHeight: layout.maxHeight } : undefined}
           role="listbox"
         >
           {options.map((option) => (

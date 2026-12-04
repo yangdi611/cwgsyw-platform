@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
 import { toast } from '@/design-system/figma-neutral/toast'
+import { getApiErrorMessage } from '@/lib/api-error'
 import { CiScopeSelector, localizeScopeWarning } from '@/components/task-plan/CiScopeSelector'
 import { listPublishedApprovalSchemes, type PublishedApprovalScheme } from '@/lib/approval-api'
 import {
@@ -153,12 +154,12 @@ function TaskPlanEditorForm({
       await queryClient.invalidateQueries({ queryKey: ['task-plans'] })
       router.push(`/tasks/plans/${saved.id}`)
     },
-    onError: () => toast.error('计划保存失败，请检查配置'),
+    onError: (error) => toast.error(getApiErrorMessage(error, '计划保存失败，请检查配置')),
   })
   const previewMutation = useMutation({
     mutationFn: () => previewTaskPlan(payload, 5),
     onSuccess: (data) => { setPreview(data); toast.success('预览已刷新') },
-    onError: () => toast.error('预览失败，请检查周期和执行对象'),
+    onError: (error) => toast.error(getApiErrorMessage(error, '预览失败，请检查周期和执行对象')),
   })
 
   const setSchedule = (key: string, value: unknown) => setPayload((current) => ({ ...current, scheduleConfig: { ...current.scheduleConfig, [key]: value } }))
