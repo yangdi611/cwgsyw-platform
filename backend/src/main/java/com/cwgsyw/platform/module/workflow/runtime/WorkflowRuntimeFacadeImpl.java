@@ -6,12 +6,12 @@ import com.cwgsyw.platform.module.workflow.adapter.BusinessWorkflowAdapterRegist
 import com.cwgsyw.platform.module.workflow.adapter.BusinessWorkflowContext;
 import com.cwgsyw.platform.module.workflow.adapter.BusinessWorkflowSummary;
 import com.cwgsyw.platform.module.org.ActiveGroupReferenceValidator;
-import com.cwgsyw.platform.module.org.GroupMapper;
-import com.cwgsyw.platform.module.org.entity.Group;
 import com.cwgsyw.platform.module.workflow.binding.ProcessBindingService;
 import com.cwgsyw.platform.module.workflow.binding.WorkflowProcessBinding;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstance;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstanceMapper;
+import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService;
+import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService.GroupScope;
 import com.cwgsyw.platform.module.workflow.template.TemplateApproverResolver;
 import com.cwgsyw.platform.module.workflow.util.BusinessKeyParser;
 import com.cwgsyw.platform.module.workflow.util.ParsedBusinessKey;
@@ -63,10 +63,8 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
     private final WorkflowBusinessInstanceMapper businessInstanceMapper;
     private final com.cwgsyw.platform.module.user.UserMapper userMapper;
     private final TemplateApproverResolver approverResolver;
-    private final com.cwgsyw.platform.module.rbac.RbacService rbacService;
-    private final com.cwgsyw.platform.module.rbac.SysRoleMapper roleMapper;
     private final ActiveGroupReferenceValidator activeGroupReferenceValidator;
-    private final GroupMapper groupMapper;
+    private final ApprovalIdentityService identityService;
 
     @Override
     @Transactional
@@ -205,7 +203,8 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
     @Transactional
     public void completeTask(WorkflowTaskCompleteCommand command) {
         Task task = taskService.createTaskQuery().taskId(command.getTaskId()).singleResult();
-        if (task == null) {
+        // 其他租户的任务按不存在处理，不暴露任务是否存在
+        if (task == null || !identityService.belongsToTenant(command.getTenantId(), task)) {
             throw new IllegalArgumentException("任务不存在: " + command.getTaskId());
         }
 
@@ -223,10 +222,13 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
         BusinessWorkflowAdapter adapter = parsed.isRecognized()
             ? adapterRegistry.find(parsed.getBusinessType()).orElse(null) : null;
 
-        // 候选关系校验：assignee 或候选人
+        // 候选关系校验：assignee 或候选人；必须是当前登录用户本人处理
         SecurityUser operator = currentUserOrNull();
         String operatorStr = String.valueOf(command.getOperatorId());
-        boolean isCandidate = isAssigneeOrCandidate(task, command.getOperatorId(), operator);
+        boolean isCandidate = operator != null && command.getOperatorId() != null
+            && command.getOperatorId().equals(operator.getUserId())
+            && command.getTenantId() != null && command.getTenantId().equals(operator.getTenantId())
+            && isAssigneeOrCandidate(task, operator);
         if (!isCandidate) {
             throw new IllegalArgumentException("您不是该任务的候选处理人，无法审批");
         }
@@ -257,32 +259,13 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
 
     @Override
     public List<WorkflowTaskSummary> listMyTasks(SecurityUser user) {
-        // 候选身份：assignee(userId) OR 候选组(提交人组 group_{id} + 角色组 role_{code})
-        String userStr = String.valueOf(user.getUserId());
-        List<String> groupTokens = candidateGroupTokens(user);
-        var query = taskService.createTaskQuery();
-        if (groupTokens.isEmpty()) {
-            query.taskCandidateOrAssigned(userStr);
-        } else {
-            // 该 Flowable 版本无 taskCandidateOrAssigned(String, List) 重载，用 or() 组合
-            query.or()
-                .taskCandidateOrAssigned(userStr)
-                .taskCandidateGroupIn(groupTokens)
-                .endOr();
-        }
-        List<Task> tasks = query.orderByTaskCreateTime().desc().list();
-        return toSummaries(tasks, user);
+        // 候选身份：assignee(userId) OR 候选组(全部组成员关系 group_{id} + 本租户角色 role_{code})，按租户过滤
+        return toSummaries(identityService.pendingTasks(user, GroupScope.MEMBERSHIPS_AND_SCOPE), user);
     }
 
     @Override
     public List<WorkflowTaskSummary> listGroupTasks(SecurityUser user) {
-        List<String> groupTokens = candidateGroupTokens(user);
-        if (groupTokens.isEmpty()) return List.of();
-        List<Task> tasks = taskService.createTaskQuery()
-            .taskCandidateGroupIn(groupTokens)
-            .orderByTaskCreateTime().desc()
-            .list();
-        return toSummaries(tasks, user);
+        return toSummaries(identityService.groupTasks(user, GroupScope.MEMBERSHIPS_AND_SCOPE), user);
     }
 
     @Override
@@ -294,7 +277,7 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
     @Override
     public boolean isTaskCandidate(String taskId, SecurityUser user) {
         Task task = taskService.createTaskQuery().taskId(taskId).singleResult();
-        return task != null && isAssigneeOrCandidate(task, user.getUserId(), user);
+        return task != null && isAssigneeOrCandidate(task, user);
     }
 
     @Override
@@ -304,36 +287,6 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
             .eq(WorkflowBusinessInstance::getBusinessType, businessType)
             .eq(WorkflowBusinessInstance::getBusinessId, businessId)
             .eq(WorkflowBusinessInstance::getStatus, "running")) > 0;
-    }
-
-    /** 当前用户的候选组 token 集合：可审批范围内用户组 + 所有角色组 role_{code}。 */
-    private List<String> candidateGroupTokens(SecurityUser user) {
-        Set<String> tokens = new LinkedHashSet<>();
-        if ("tenant".equals(user.getGroupScope()) || "platform".equals(user.getGroupScope())) {
-            groupMapper.selectList(new LambdaQueryWrapper<Group>()
-                    .eq(Group::getTenantId, user.getTenantId())
-                    .eq(Group::getIsDeleted, false))
-                .stream()
-                .map(Group::getId)
-                .filter(java.util.Objects::nonNull)
-                .map(approverResolver::groupToken)
-                .forEach(tokens::add);
-        } else if (user.getGroupId() != null) {
-            tokens.add(approverResolver.groupToken(user.getGroupId()));
-        }
-        try {
-            List<Long> roleIds = rbacService.getUserRoleIds(user.getUserId());
-            if (roleIds != null && !roleIds.isEmpty()) {
-                roleMapper.selectBatchIds(roleIds).stream()
-                    .map(com.cwgsyw.platform.module.rbac.entity.SysRole::getCode)
-                    .filter(c -> c != null && !c.isBlank())
-                    .map(c -> TemplateApproverResolver.ROLE_PREFIX + c)
-                    .forEach(tokens::add);
-            }
-        } catch (Exception e) {
-            log.warn("解析用户角色候选组失败 userId={}: {}", user.getUserId(), e.getMessage());
-        }
-        return new ArrayList<>(tokens);
     }
 
     @Override
@@ -431,7 +384,7 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
                                 .businessUrl(summary.getBusinessUrl())
                                 .submitterName(summary.getSubmitterName());
                         }
-                        b.canApprove(isAssigneeOrCandidate(task, viewer.getUserId(), viewer)
+                        b.canApprove(isAssigneeOrCandidate(task, viewer)
                             && adapter.canApprove(viewer.getTenantId(), parsed.getBusinessId(), viewer));
                     } catch (Exception e) {
                         // 单条业务摘要失败不能拖垮整个待办列表
@@ -444,22 +397,8 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
         return result;
     }
 
-    private boolean isAssigneeOrCandidate(Task task, Long userId, SecurityUser user) {
-        String userStr = String.valueOf(userId);
-        if (userStr.equals(task.getAssignee())) return true;
-        // 候选身份：assignee/candidateUser(userId) OR 候选组(提交人组 group_{id} + 角色组 role_{code})
-        List<String> groupTokens = user != null ? candidateGroupTokens(user) : List.of();
-        var query = taskService.createTaskQuery().taskId(task.getId());
-        if (groupTokens.isEmpty()) {
-            query.taskCandidateOrAssigned(userStr);
-        } else {
-            // 该 Flowable 版本无 taskCandidateOrAssigned(String, List) 重载，用 or() 组合
-            query.or()
-                .taskCandidateOrAssigned(userStr)
-                .taskCandidateGroupIn(groupTokens)
-                .endOr();
-        }
-        return query.count() > 0;
+    private boolean isAssigneeOrCandidate(Task task, SecurityUser user) {
+        return identityService.isCandidate(task, user, GroupScope.MEMBERSHIPS_AND_SCOPE);
     }
 
     private SecurityUser currentUserOrNull() {

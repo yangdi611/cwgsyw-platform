@@ -522,20 +522,26 @@ public class WorkflowService {
                 throw BusinessException.badRequest("WORKFLOW_DEFINITION_REQUIRED", "必须指定流程定义 ID 或 Key");
             }
         }
-        Map<String, Object> vars = req.getVariables() != null ? req.getVariables() : new HashMap<>();
-        ProcessInstance pi;
-        if (req.getProcessDefinitionId() != null && !req.getProcessDefinitionId().isBlank()) {
+        if (tenantId == null || tenantId.isBlank()) {
+            throw BusinessException.badRequest("WORKFLOW_TENANT_REQUIRED", "无法确定流程实例所属租户");
+        }
+        boolean byId = req.getProcessDefinitionId() != null && !req.getProcessDefinitionId().isBlank();
+        if (byId) {
             requireStartableDefinition(repositoryService.createProcessDefinitionQuery()
-                .processDefinitionId(req.getProcessDefinitionId()).singleResult());
-            pi = runtimeService.startProcessInstanceById(
-                req.getProcessDefinitionId(), req.getBusinessKey(), vars);
+                .processDefinitionId(req.getProcessDefinitionId()).singleResult(), tenantId);
         } else {
             requireStartableDefinition(repositoryService.createProcessDefinitionQuery()
-                .processDefinitionKey(req.getProcessDefinitionKey()).latestVersion().singleResult());
-            pi = runtimeService.startProcessInstanceByKey(
-                req.getProcessDefinitionKey(), req.getBusinessKey(), vars);
+                .processDefinitionKey(req.getProcessDefinitionKey()).latestVersion().singleResult(), tenantId);
         }
-        return toInstanceVO(pi);
+        Map<String, Object> vars = req.getVariables() != null ? req.getVariables() : new HashMap<>();
+        // 流程定义部署时不带租户；给流程实例写入发起人租户，任务随之带上租户，待办查询据此隔离（YAN-130）
+        var builder = runtimeService.createProcessInstanceBuilder()
+            .businessKey(req.getBusinessKey())
+            .variables(vars)
+            .overrideProcessDefinitionTenantId(tenantId);
+        if (byId) builder.processDefinitionId(req.getProcessDefinitionId());
+        else builder.processDefinitionKey(req.getProcessDefinitionKey());
+        return toInstanceVO(builder.start());
     }
 
     /**
@@ -595,8 +601,14 @@ public class WorkflowService {
             .anyMatch(definitionIds::contains);
     }
 
-    private void requireStartableDefinition(org.flowable.engine.repository.ProcessDefinition definition) {
+    private void requireStartableDefinition(org.flowable.engine.repository.ProcessDefinition definition,
+                                            String tenantId) {
         if (definition == null) {
+            throw BusinessException.badRequest("WORKFLOW_DEFINITION_NOT_FOUND", "流程定义不存在");
+        }
+        // 已归属其他租户的流程定义（如任务审批流程）不能被本租户发起，按不存在处理
+        if (definition.getTenantId() != null && !definition.getTenantId().isBlank()
+                && !definition.getTenantId().equals(tenantId)) {
             throw BusinessException.badRequest("WORKFLOW_DEFINITION_NOT_FOUND", "流程定义不存在");
         }
         if (definition.isSuspended()) {
