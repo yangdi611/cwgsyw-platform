@@ -44,6 +44,7 @@ class ChangeDocApprovalNotificationTest {
     @Mock AiGatewayService aiGatewayService;
     @Mock UserMapper userMapper;
     @Mock GroupMapper groupMapper;
+    @Mock com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService identityService;
     @Mock ObjectMapper objectMapper;
     @Mock ExportService exportService;
     @Mock SharedFileService sharedFileService;

@@ -15,7 +15,6 @@ import com.cwgsyw.platform.module.changedoc.entity.ChangeDocField;
 import com.cwgsyw.platform.module.changedoc.entity.ChangeDocTemplate;
 import com.cwgsyw.platform.module.user.UserMapper;
 import com.cwgsyw.platform.module.user.entity.User;
-import com.cwgsyw.platform.module.org.GroupMapper;
 import com.cwgsyw.platform.module.notification.NotificationService;
 import com.cwgsyw.platform.security.SecurityUser;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -55,13 +54,13 @@ public class ChangeDocService {
     private final AuditLogMapper auditLogMapper;
     private final AiGatewayService aiGatewayService;
     private final UserMapper userMapper;
-    private final GroupMapper groupMapper;
     private final ObjectMapper objectMapper;
     private final ExportService exportService;
     private final com.cwgsyw.platform.module.sharedfile.SharedFileService sharedFileService;
     private final TableFieldSupport tableFieldSupport;
     private final ChangeDocLinkService changeDocLinkService;
     private final NotificationService notificationService;
+    private final com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService approvalIdentityService;
 
     // daily counter: key = "tenantId:yyyyMMdd"
     private final ConcurrentHashMap<String, AtomicInteger> dailyCounters = new ConcurrentHashMap<>();
@@ -169,8 +168,7 @@ public class ChangeDocService {
                 || !user.getGroupId().equals(applicant.getGroupId())) {
             return false;
         }
-        var group = groupMapper.findByTenantAndIdIncludingDeleted(user.getTenantId(), user.getGroupId());
-        return group != null && user.getUserId().equals(group.getLeaderId());
+        return approvalIdentityService.isGroupLeader(user.getTenantId(), user.getUserId(), user.getGroupId());
     }
 
     private LambdaQueryWrapper<ChangeDoc> applyAccessScope(LambdaQueryWrapper<ChangeDoc> query, SecurityUser user) {
@@ -194,8 +192,7 @@ public class ChangeDocService {
         if (!"group".equals(user.getGroupScope()) || user.getGroupId() == null) {
             return false;
         }
-        var group = groupMapper.findByTenantAndIdIncludingDeleted(user.getTenantId(), user.getGroupId());
-        return group != null && user.getUserId().equals(group.getLeaderId());
+        return approvalIdentityService.isGroupLeader(user.getTenantId(), user.getUserId(), user.getGroupId());
     }
 
     /** 将 fieldsData 中的普通字段值格式化为字符串；表格数组/对象值返回空字符串。 */

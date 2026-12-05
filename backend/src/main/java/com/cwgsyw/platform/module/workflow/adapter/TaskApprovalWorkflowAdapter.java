@@ -7,13 +7,10 @@ import com.cwgsyw.platform.module.approval.workflow.ApprovalProcessNode;
 import com.cwgsyw.platform.module.approval.workflow.ApprovalWorkflowStart;
 import com.cwgsyw.platform.module.approval.workflow.ApprovalWorkflowTask;
 import com.cwgsyw.platform.module.approval.workflow.TaskApprovalWorkflowPort;
-import com.cwgsyw.platform.module.org.GroupMapper;
-import com.cwgsyw.platform.module.org.UserGroupMembershipMapper;
-import com.cwgsyw.platform.module.org.entity.Group;
-import com.cwgsyw.platform.module.rbac.RbacService;
-import com.cwgsyw.platform.module.rbac.SysRoleMapper;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstance;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstanceMapper;
+import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService;
+import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService.GroupScope;
 import com.cwgsyw.platform.security.SecurityUser;
 import lombok.RequiredArgsConstructor;
 import org.flowable.engine.RepositoryService;
@@ -27,12 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 @Component
 @RequiredArgsConstructor
@@ -44,10 +38,7 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
     private final RuntimeService runtimeService;
     private final TaskService taskService;
     private final WorkflowBusinessInstanceMapper businessInstanceMapper;
-    private final UserGroupMembershipMapper membershipMapper;
-    private final GroupMapper groupMapper;
-    private final RbacService rbacService;
-    private final SysRoleMapper roleMapper;
+    private final ApprovalIdentityService identityService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -112,15 +103,7 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
 
     @Override
     public List<ApprovalWorkflowTask> listPending(SecurityUser user) {
-        String userId = String.valueOf(user.getUserId());
-        List<String> groups = candidateGroups(user);
-        var query = taskService.createTaskQuery();
-        if (groups.isEmpty()) {
-            query.taskCandidateOrAssigned(userId);
-        } else {
-            query.or().taskCandidateOrAssigned(userId).taskCandidateGroupIn(groups).endOr();
-        }
-        return query.orderByTaskCreateTime().desc().list().stream()
+        return identityService.pendingTasks(user, GroupScope.MEMBERSHIPS).stream()
             .map(task -> toTask(user.getTenantId(), task))
             .filter(java.util.Objects::nonNull)
             .toList();
@@ -129,7 +112,9 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
     @Override
     public ApprovalWorkflowTask requirePending(SecurityUser user, String workflowTaskId) {
         Task task = taskService.createTaskQuery().taskId(workflowTaskId).singleResult();
-        if (task == null) throw new BusinessException(404, "APPROVAL_TASK_NOT_FOUND", "审批任务不存在或已完成");
+        if (task == null || !identityService.belongsToTenant(user.getTenantId(), task)) {
+            throw new BusinessException(404, "APPROVAL_TASK_NOT_FOUND", "审批任务不存在或已完成");
+        }
         if (!isCandidate(task, user)) {
             throw BusinessException.forbidden("APPROVAL_NOT_CANDIDATE", "您不是当前节点候选审批人");
         }
@@ -147,7 +132,9 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
             throw BusinessException.forbidden("APPROVAL_PERMISSION_DENIED", "缺少审批权限");
         }
         Task task = taskService.createTaskQuery().taskId(approvalTask.id()).singleResult();
-        if (task == null) throw new BusinessException(404, "APPROVAL_TASK_NOT_FOUND", "审批任务不存在或已完成");
+        if (task == null || !identityService.belongsToTenant(user.getTenantId(), task)) {
+            throw new BusinessException(404, "APPROVAL_TASK_NOT_FOUND", "审批任务不存在或已完成");
+        }
         String userId = String.valueOf(user.getUserId());
         if (!isCandidate(task, user)) {
             throw BusinessException.forbidden("APPROVAL_NOT_CANDIDATE", "您不是当前节点候选审批人");
@@ -174,7 +161,9 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
             throw BusinessException.forbidden("APPROVAL_PERMISSION_DENIED", "缺少审批权限");
         }
         Task task = taskService.createTaskQuery().taskId(approvalTask.id()).singleResult();
-        if (task == null) throw new BusinessException(404, "APPROVAL_TASK_NOT_FOUND", "审批任务不存在或已完成");
+        if (task == null || !identityService.belongsToTenant(user.getTenantId(), task)) {
+            throw new BusinessException(404, "APPROVAL_TASK_NOT_FOUND", "审批任务不存在或已完成");
+        }
         if (!isCandidate(task, user)) {
             throw BusinessException.forbidden("APPROVAL_NOT_CANDIDATE", "您不是当前节点候选审批人");
         }
@@ -209,27 +198,7 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
     }
 
     private boolean isCandidate(Task task, SecurityUser user) {
-        String userId = String.valueOf(user.getUserId());
-        if (userId.equals(task.getAssignee())) return true;
-        List<String> groups = candidateGroups(user);
-        var query = taskService.createTaskQuery().taskId(task.getId());
-        if (groups.isEmpty()) query.taskCandidateOrAssigned(userId);
-        else query.or().taskCandidateOrAssigned(userId).taskCandidateGroupIn(groups).endOr();
-        return query.count() > 0;
-    }
-
-    private List<String> candidateGroups(SecurityUser user) {
-        Set<String> tokens = new LinkedHashSet<>();
-        membershipMapper.findEffectiveActiveBusinessGroupIds(user.getTenantId(), user.getUserId())
-            .stream().map(id -> "group_" + id).forEach(tokens::add);
-        if (user.getGroupId() != null) tokens.add("group_" + user.getGroupId());
-        List<Long> roleIds = rbacService.getUserRoleIds(user.getUserId());
-        if (roleIds != null && !roleIds.isEmpty()) {
-            roleMapper.selectBatchIds(roleIds).stream()
-                .filter(role -> user.getTenantId().equals(role.getTenantId()) && !Boolean.TRUE.equals(role.getIsDeleted()))
-                .map(role -> "role_" + role.getCode()).forEach(tokens::add);
-        }
-        return new ArrayList<>(tokens);
+        return identityService.isCandidate(task, user, GroupScope.MEMBERSHIPS);
     }
 
     private Long longValue(Object value) {

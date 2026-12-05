@@ -3,12 +3,17 @@ package com.cwgsyw.platform.module.approval;
 import com.cwgsyw.platform.common.BusinessException;
 import com.cwgsyw.platform.module.approval.workflow.ApprovalProcessNode;
 import com.cwgsyw.platform.module.approval.workflow.ApprovalWorkflowStart;
+import com.cwgsyw.platform.module.approval.workflow.ApprovalWorkflowTask;
 import com.cwgsyw.platform.module.org.UserGroupMembershipMapper;
 import com.cwgsyw.platform.module.rbac.RbacService;
+import com.cwgsyw.platform.module.rbac.SysRoleMapper;
+import com.cwgsyw.platform.module.rbac.entity.SysRole;
 import com.cwgsyw.platform.module.user.UserMapper;
+import com.cwgsyw.platform.module.user.entity.User;
 import com.cwgsyw.platform.module.workflow.adapter.TaskApprovalWorkflowAdapter;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstance;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstanceMapper;
+import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService;
 import com.cwgsyw.platform.security.SecurityUser;
 import com.cwgsyw.platform.support.OceanBaseTestSupport;
 import org.flowable.engine.ProcessEngine;
@@ -30,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TaskApprovalWorkflowAdapterIntegrationTest {
     private static String dbName;
     private static ProcessEngine processEngine;
+    private static final Long TENANT_B_USER = 901L;
 
     @BeforeAll
     static void startEngine() {
@@ -117,7 +123,81 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
             .processInstanceId(mapping.getProcessInstanceId()).count()).isZero();
     }
 
+    @Test
+    void userInTwoGroupsCanHandleTasksOfBothGroups() {
+        Fixture fixture = fixture(List.of(11L, 12L), List.of(), List.of());
+        var first = fixture.adapter.publish("tenant-a", "task_approval_group_11", "11 组审批", List.of(
+            new ApprovalProcessNode("group_11_review", "11 组审批", null, "group_11")));
+        var second = fixture.adapter.publish("tenant-a", "task_approval_group_12", "12 组审批", List.of(
+            new ApprovalProcessNode("group_12_review", "12 组审批", null, "group_12")));
+        var firstMapping = fixture.adapter.start(new ApprovalWorkflowStart(
+            "tenant-a", 504L, 604L, first.processDefinitionId(), 99L));
+        var secondMapping = fixture.adapter.start(new ApprovalWorkflowStart(
+            "tenant-a", 505L, 605L, second.processDefinitionId(), 99L));
+        var firstTask = processEngine.getTaskService().createTaskQuery()
+            .processInstanceId(firstMapping.getProcessInstanceId()).singleResult();
+        var secondTask = processEngine.getTaskService().createTaskQuery()
+            .processInstanceId(secondMapping.getProcessInstanceId()).singleResult();
+
+        // 主组是 11，另兼任 12 组：两个组的候选任务都能看到、都能处理
+        var member = user(305L, 11L);
+        assertThat(fixture.adapter.listPending(member)).extracting(ApprovalWorkflowTask::id)
+            .contains(firstTask.getId(), secondTask.getId());
+        fixture.adapter.complete(member, fixture.adapter.requirePending(member, firstTask.getId()),
+            true, "11 组通过", Map.of());
+        fixture.adapter.complete(member, fixture.adapter.requirePending(member, secondTask.getId()),
+            true, "12 组通过", Map.of());
+        assertThat(processEngine.getRuntimeService().createProcessInstanceQuery()
+            .processInstanceIds(Set.of(firstMapping.getProcessInstanceId(), secondMapping.getProcessInstanceId()))
+            .count()).isZero();
+    }
+
+    @Test
+    void sameRoleCodeInAnotherTenantCannotSeeOrHandleTask() {
+        Fixture tenantB = fixture(List.of(), List.of(72L), List.of(role(72L, "tenant-b", "auditor")));
+        var deployment = tenantB.adapter.publish("tenant-b", "task_approval_role_tenant_b", "B 租户角色审批", List.of(
+            new ApprovalProcessNode("role_review", "角色审批", null, "role_auditor")));
+        var mapping = tenantB.adapter.start(new ApprovalWorkflowStart(
+            "tenant-b", 506L, 606L, deployment.processDefinitionId(), TENANT_B_USER));
+        var task = processEngine.getTaskService().createTaskQuery()
+            .processInstanceId(mapping.getProcessInstanceId()).singleResult();
+        assertThat(task.getTenantId()).isEqualTo("tenant-b");
+
+        // A 租户也有编码为 auditor 的角色，候选组 token 同为 role_auditor
+        Fixture tenantA = fixture(List.of(), List.of(71L), List.of(role(71L, "tenant-a", "auditor")));
+        var outsider = user(104L, null);
+        assertThat(tenantA.adapter.listPending(outsider)).extracting(ApprovalWorkflowTask::id)
+            .doesNotContain(task.getId());
+        assertNotFound(() -> tenantA.adapter.requirePending(outsider, task.getId()));
+        // 直接拿任务 ID 构造请求也处理不了
+        var forged = new ApprovalWorkflowTask(task.getId(), task.getProcessInstanceId(), task.getProcessDefinitionId(),
+            task.getTaskDefinitionKey(), task.getName(), 506L, 606L, null);
+        assertNotFound(() -> tenantA.adapter.complete(outsider, forged, true, "越权通过", Map.of()));
+        assertNotFound(() -> tenantA.adapter.returnToNode(outsider, forged, "role_review", "越权退回", Map.of()));
+        assertThat(processEngine.getTaskService().createTaskQuery().taskId(task.getId()).singleResult().getAssignee())
+            .isNull();
+
+        // B 租户持有同名角色的用户正常处理
+        var insider = user(TENANT_B_USER, null, "tenant-b");
+        assertThat(tenantB.adapter.listPending(insider)).extracting(ApprovalWorkflowTask::id).contains(task.getId());
+        tenantB.adapter.complete(insider, tenantB.adapter.requirePending(insider, task.getId()),
+            true, "B 租户通过", Map.of());
+        assertThat(processEngine.getRuntimeService().createProcessInstanceQuery()
+            .processInstanceId(mapping.getProcessInstanceId()).count()).isZero();
+    }
+
+    private static void assertNotFound(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call)
+            .isInstanceOf(BusinessException.class)
+            .satisfies(error -> assertThat(((BusinessException) error).getErrorCode())
+                .isEqualTo("APPROVAL_TASK_NOT_FOUND"));
+    }
+
     private static Fixture fixture(List<Long> memberships, List<Long> roleIds) {
+        return fixture(memberships, roleIds, List.of());
+    }
+
+    private static Fixture fixture(List<Long> memberships, List<Long> roleIds, List<SysRole> roles) {
         AtomicReference<WorkflowBusinessInstance> stored = new AtomicReference<>();
         WorkflowBusinessInstanceMapper businessMapper = proxy(WorkflowBusinessInstanceMapper.class, (method, args) -> {
             if ("insert".equals(method)) {
@@ -131,18 +211,53 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
             if ("findEffectiveActiveBusinessGroupIds".equals(method)) return memberships;
             return defaultValue(methodReturnType(method, UserGroupMembershipMapper.class));
         });
-        UserMapper userMapper = proxy(UserMapper.class,
-            (method, args) -> defaultValue(methodReturnType(method, UserMapper.class)));
-        RbacService rbacService = new RbacService(null, null, null, null, null, userMapper);
+        UserMapper userMapper = proxy(UserMapper.class, (method, args) -> {
+            if ("selectById".equals(method)) return activeUser(((Number) args[0]).longValue());
+            return defaultValue(methodReturnType(method, UserMapper.class));
+        });
+        RbacService rbacService = new RbacService(null, null, null, null, null, userMapper) {
+            @Override
+            public List<Long> getUserRoleIds(Long userId) {
+                return roleIds;
+            }
+        };
+        SysRoleMapper roleMapper = proxy(SysRoleMapper.class, (method, args) -> {
+            if ("selectBatchIds".equals(method) || "selectByIds".equals(method)) return roles;
+            return defaultValue(methodReturnType(method, SysRoleMapper.class));
+        });
+        ApprovalIdentityService identityService = new ApprovalIdentityService(processEngine.getTaskService(),
+            businessMapper, membershipMapper, null, userMapper, rbacService, roleMapper);
         TaskApprovalWorkflowAdapter adapter = new TaskApprovalWorkflowAdapter(
             processEngine.getRepositoryService(), processEngine.getRuntimeService(), processEngine.getTaskService(),
-            businessMapper, membershipMapper, null, rbacService, null);
+            businessMapper, identityService);
         return new Fixture(adapter);
     }
 
     private static SecurityUser user(Long userId, Long groupId) {
-        return new SecurityUser(userId, "user-" + userId, "", "tenant-a", groupId, "group",
+        return user(userId, groupId, "tenant-a");
+    }
+
+    private static SecurityUser user(Long userId, Long groupId, String tenantId) {
+        return new SecurityUser(userId, "user-" + userId, "", tenantId, groupId, "group",
             Set.of("workflow:approve", "work_item:approve", "work_item:read"));
+    }
+
+    /** 账号都是启用状态；TENANT_B_USER 属于 tenant-b，其余属于 tenant-a。 */
+    private static User activeUser(Long userId) {
+        User user = new User();
+        user.setId(userId);
+        user.setTenantId(TENANT_B_USER.equals(userId) ? "tenant-b" : "tenant-a");
+        user.setStatus(1);
+        return user;
+    }
+
+    private static SysRole role(Long id, String tenantId, String code) {
+        SysRole role = new SysRole();
+        role.setId(id);
+        role.setTenantId(tenantId);
+        role.setCode(code);
+        role.setIsDeleted(false);
+        return role;
     }
 
     @SuppressWarnings("unchecked")

@@ -2,7 +2,6 @@ package com.cwgsyw.platform.module.workflow.runtime;
 
 import com.cwgsyw.platform.module.org.ActiveGroupReferenceValidator;
 import com.cwgsyw.platform.module.org.GroupMapper;
-import com.cwgsyw.platform.module.org.entity.Group;
 import com.cwgsyw.platform.module.user.UserMapper;
 import com.cwgsyw.platform.module.workflow.adapter.BusinessWorkflowAdapter;
 import com.cwgsyw.platform.module.workflow.adapter.BusinessWorkflowAdapterRegistry;
@@ -56,6 +55,7 @@ class WorkflowRuntimeFacadeGroupReferenceTest {
     @Mock com.cwgsyw.platform.module.rbac.SysRoleMapper roleMapper;
     @Mock ActiveGroupReferenceValidator activeGroupReferenceValidator;
     @Mock GroupMapper groupMapper;
+    @Mock com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService identityService;
     @Mock BusinessWorkflowAdapter adapter;
     @Mock ProcessInstance processInstance;
 
@@ -104,24 +104,17 @@ class WorkflowRuntimeFacadeGroupReferenceTest {
     }
 
     @Test
-    void platformApproverReceivesAllActiveTenantGroupTokens() throws Exception {
-        Group first = new Group();
-        first.setId(3L);
-        Group second = new Group();
-        second.setId(7L);
-        when(groupMapper.selectList(any())).thenReturn(List.of(first, second));
-        when(rbacService.getUserRoleIds(9L)).thenReturn(List.of());
-        when(approverResolver.groupToken(3L)).thenReturn("group_3");
-        when(approverResolver.groupToken(7L)).thenReturn("group_7");
+    void platformApproverTaskListsUseScopeExpandedTenantFilteredIdentity() {
+        SecurityUser platform = new SecurityUser(9L, "platform", "", "tenant-a", null, "platform",
+            Set.of("workflow:approve"));
+        var scope = com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService.GroupScope.MEMBERSHIPS_AND_SCOPE;
+        when(identityService.groupTasks(platform, scope)).thenReturn(List.of());
+        when(identityService.pendingTasks(platform, scope)).thenReturn(List.of());
 
-        var method = WorkflowRuntimeFacadeImpl.class.getDeclaredMethod("candidateGroupTokens", SecurityUser.class);
-        method.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        List<String> tokens = (List<String>) method.invoke(facade,
-            new SecurityUser(9L, "platform", "", "tenant-a", null, "platform", Set.of("workflow:approve")));
-
-        assertThat(tokens).containsExactlyInAnyOrder("group_3", "group_7");
-        verify(groupMapper).selectList(any());
+        assertThat(facade.listGroupTasks(platform)).isEmpty();
+        assertThat(facade.listMyTasks(platform)).isEmpty();
+        verify(identityService).groupTasks(platform, scope);
+        verify(identityService).pendingTasks(platform, scope);
     }
 
     @Test
