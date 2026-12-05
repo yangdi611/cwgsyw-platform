@@ -40,7 +40,9 @@ public class ChangeDocController {
     @GetMapping("/{id}")
     @PreAuthorize("hasAuthority('change_doc:read')")
     public R<ChangeDocVO> get(@PathVariable Long id, @AuthenticationPrincipal SecurityUser user) {
-        return R.ok(changeDocService.get(user, id));
+        ChangeDocVO doc = changeDocService.get(user, id);
+        doc.setCanApprove(workflowOrchestrator.canApprove(user, doc));
+        return R.ok(doc);
     }
 
     @PostMapping
@@ -71,7 +73,8 @@ public class ChangeDocController {
     }
 
     @PostMapping("/{id}/approve")
-    @PreAuthorize("hasAuthority('change_doc:approve')")
+    // 流程中的审批由候选人决定，不要求全局审批权限；未进入流程的直接审批在服务内校验 change_doc:approve
+    @PreAuthorize("hasAnyAuthority('change_doc:approve', 'change_doc:read')")
     public R<ChangeDocVO> approve(@PathVariable Long id,
                                    @RequestBody ApproveRequest req,
                                    @AuthenticationPrincipal SecurityUser user) {

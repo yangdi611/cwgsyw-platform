@@ -22,7 +22,8 @@ class UnifiedTaskFreshInstallMigrationTest {
     static void migrateEmptyDatabaseToLatest() {
         dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_fresh_ob");
         jdbcTemplate = new JdbcTemplate(OceanBaseTestSupport.dataSource(dbName));
-        assertEquals(3, count("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1"));
+        // V1 基线 + V2 种子 + V3 触发器 + V4 流程参与人（YAN-132）
+        assertEquals(4, count("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1"));
     }
 
     @AfterAll
@@ -104,6 +105,11 @@ class UnifiedTaskFreshInstallMigrationTest {
         assertEquals(1, count("SELECT COUNT(*) FROM sys_resource WHERE code = 'sos_report'"));
         assertEquals(6, count("SELECT COUNT(*) FROM sys_permission WHERE code LIKE 'sos_report:%'"));
         assertTrue(indexExists("uq_sos_cmdb_request_pending"));
+        assertTrue(tableExists("approval_participant"), "approval_participant must exist");
+        assertColumns("approval_participant", "tenant_id", "business_type", "business_id", "user_id", "roles",
+            "first_round_id", "created_at", "updated_at");
+        assertTrue(indexExists("uq_approval_participant"));
+        assertTrue(indexExists("idx_approval_participant_user"));
         assertTrue(indexExists("idx_task_automation_rule_active"));
         assertTrue(indexExists("idx_task_analytics_subscription_due"));
         assertTrue(indexExists("idx_notification_user_unread"));

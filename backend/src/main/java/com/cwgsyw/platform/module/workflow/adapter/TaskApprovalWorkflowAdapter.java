@@ -11,6 +11,7 @@ import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstance;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstanceMapper;
 import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService;
 import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService.GroupScope;
+import com.cwgsyw.platform.module.workflow.participant.ApprovalParticipantService;
 import com.cwgsyw.platform.security.SecurityUser;
 import lombok.RequiredArgsConstructor;
 import org.flowable.engine.RepositoryService;
@@ -39,6 +40,7 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
     private final TaskService taskService;
     private final WorkflowBusinessInstanceMapper businessInstanceMapper;
     private final ApprovalIdentityService identityService;
+    private final ApprovalParticipantService participantService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -150,6 +152,7 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
         if (comment != null) completion.put("comment", comment);
         if (variables != null) completion.putAll(variables);
         taskService.complete(task.getId(), completion);
+        recordApprover(user, approvalTask);
     }
 
     @Override
@@ -176,6 +179,14 @@ public class TaskApprovalWorkflowAdapter implements TaskApprovalWorkflowPort {
             .processInstanceId(task.getProcessInstanceId())
             .moveActivityIdTo(task.getTaskDefinitionKey(), targetNodeKey)
             .changeState();
+        recordApprover(user, approvalTask);
+    }
+
+    /** 处理过审批（同意、退回）的人记为流程参与人。 */
+    private void recordApprover(SecurityUser user, ApprovalWorkflowTask approvalTask) {
+        if (approvalTask.submissionId() == null) return;
+        participantService.record(user.getTenantId(), BUSINESS_TYPE, String.valueOf(approvalTask.submissionId()),
+            user.getUserId(), ApprovalParticipantService.ROLE_APPROVER);
     }
 
     private ApprovalWorkflowTask toTask(String tenantId, Task task) {

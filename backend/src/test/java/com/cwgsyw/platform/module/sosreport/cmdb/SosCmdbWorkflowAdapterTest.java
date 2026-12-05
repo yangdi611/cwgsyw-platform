@@ -42,6 +42,7 @@ class SosCmdbWorkflowAdapterTest {
         request.setReportId(5L);
         request.setAction(SosCmdbRequest.ACTION_CREATE);
         request.setInstanceName("web-01");
+        request.setStatus(SosCmdbRequest.STATUS_PENDING);
         when(requestMapper.selectOne(any())).thenReturn(request);
     }
 
@@ -56,6 +57,15 @@ class SosCmdbWorkflowAdapterTest {
         assertFalse(adapter.canApprove("tenant-a", "9",
             SosTestSupport.user("tenant-a", 1L, "sos_report:approve", "cmdb_instance:update")), "新增需要 create 权限");
         assertFalse(adapter.canApprove("tenant-a", "9", null));
+    }
+
+    @Test
+    void approvalRequiresSameTenantUserAndPendingRequest() {
+        assertFalse(adapter.canApprove("tenant-a", "9",
+            SosTestSupport.user("tenant-b", 1L, "sos_report:approve", "cmdb_instance:create")), "其他租户的用户不能审批");
+        request.setStatus("approved");
+        assertFalse(adapter.canApprove("tenant-a", "9",
+            SosTestSupport.user("tenant-a", 1L, "sos_report:approve", "cmdb_instance:create")), "已处理的申请不能再审批");
     }
 
     @Test
@@ -86,7 +96,9 @@ class SosCmdbWorkflowAdapterTest {
 
     @Test
     void summaryLinksBackToReport() {
-        BusinessWorkflowSummary summary = adapter.buildSummary("tenant-a", "9", null);
+        BusinessWorkflowSummary summary = adapter.buildSummary("tenant-a", "9", SosTestSupport.user("tenant-a", 1L));
+        assertFalse(adapter.buildSummary("tenant-a", "9", SosTestSupport.user("tenant-b", 1L)).isAvailable(),
+            "其他租户的查看人拿不到摘要");
 
         assertTrue(summary.isAvailable());
         assertEquals("sos_cmdb_request", summary.getBusinessType());

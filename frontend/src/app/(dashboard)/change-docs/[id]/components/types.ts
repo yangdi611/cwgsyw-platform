@@ -18,6 +18,8 @@ export interface ChangeDocVO {
   approverId: number | null
   approverName: string | null
   approverComment: string | null
+  /** 当前用户能否审批：流程中由候选人身份决定，未进入流程时为全局审批权限加编辑规则 */
+  canApprove?: boolean | null
   createdAt: string
   updatedAt: string
   fieldsData: Record<string, unknown>

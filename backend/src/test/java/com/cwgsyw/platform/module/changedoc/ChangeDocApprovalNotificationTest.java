@@ -44,7 +44,7 @@ class ChangeDocApprovalNotificationTest {
     @Mock AiGatewayService aiGatewayService;
     @Mock UserMapper userMapper;
     @Mock GroupMapper groupMapper;
-    @Mock com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService identityService;
+    @Mock ChangeDocAccessPolicy accessPolicy;
     @Mock ObjectMapper objectMapper;
     @Mock ExportService exportService;
     @Mock SharedFileService sharedFileService;
@@ -57,7 +57,7 @@ class ChangeDocApprovalNotificationTest {
     @Test
     void directRejectionNotifiesApplicantWithLongUnicodeCommentAndReference() {
         ChangeDoc doc = pendingDoc(81L, 17L);
-        when(changeDocMapper.selectById(81L)).thenReturn(doc);
+        when(accessPolicy.requireEditable(any(), org.mockito.ArgumentMatchers.eq(81L))).thenReturn(doc);
         when(changeDocMapper.selectForUpdate("default", 81L)).thenReturn(doc);
         String comment = "审批意见🙂".repeat(160);
 
@@ -71,7 +71,7 @@ class ChangeDocApprovalNotificationTest {
     @Test
     void directApprovalNotifiesApplicantWithEmptyComment() {
         ChangeDoc doc = pendingDoc(82L, 18L);
-        when(changeDocMapper.selectById(82L)).thenReturn(doc);
+        when(accessPolicy.requireEditable(any(), org.mockito.ArgumentMatchers.eq(82L))).thenReturn(doc);
         when(changeDocMapper.selectForUpdate("default", 82L)).thenReturn(doc);
 
         service.approve(platformUser(), 82L, "", true);
@@ -86,7 +86,7 @@ class ChangeDocApprovalNotificationTest {
         doc.setChangeNo("REM-P1-075");
         doc.setApplicationTemplateId(101L);
         doc.setPlanTemplateId(202L);
-        when(changeDocMapper.selectById(85L)).thenReturn(doc);
+        when(accessPolicy.requireEditable(any(), org.mockito.ArgumentMatchers.eq(85L))).thenReturn(doc);
         when(changeDocMapper.selectForUpdate("default", 85L)).thenReturn(doc);
         when(changeDocFieldMapper.findByTemplate(101L)).thenReturn(List.of(field(101L, "application_table")));
         when(changeDocFieldMapper.findByTemplate(202L)).thenReturn(List.of(field(202L, "plan_table")));

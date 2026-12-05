@@ -12,6 +12,7 @@ import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstance;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstanceMapper;
 import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService;
 import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService.GroupScope;
+import com.cwgsyw.platform.module.workflow.participant.ApprovalParticipantService;
 import com.cwgsyw.platform.module.workflow.template.TemplateApproverResolver;
 import com.cwgsyw.platform.module.workflow.util.BusinessKeyParser;
 import com.cwgsyw.platform.module.workflow.util.ParsedBusinessKey;
@@ -65,6 +66,7 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
     private final TemplateApproverResolver approverResolver;
     private final ActiveGroupReferenceValidator activeGroupReferenceValidator;
     private final ApprovalIdentityService identityService;
+    private final ApprovalParticipantService participantService;
 
     @Override
     @Transactional
@@ -255,6 +257,24 @@ public class WorkflowRuntimeFacadeImpl implements WorkflowRuntimeFacade {
         if (command.getVariables() != null) vars.putAll(command.getVariables());
 
         taskService.complete(task.getId(), vars);
+        // 完成审批的人记为流程参与人，审批结束后仍可只读查看单据
+        if (parsed.isRecognized()) {
+            participantService.record(command.getTenantId(), parsed.getBusinessType(), parsed.getBusinessId(),
+                command.getOperatorId(), ApprovalParticipantService.ROLE_APPROVER);
+        }
+    }
+
+    @Override
+    public java.util.Optional<String> findCandidateTaskId(SecurityUser user, String businessType, String businessId) {
+        if (user == null || businessType == null || businessId == null) return java.util.Optional.empty();
+        String businessKey = adapterRegistry.find(businessType)
+            .map(adapter -> adapter.buildBusinessKey(businessId))
+            .orElse(businessType + ':' + businessId);
+        List<Task> tasks = identityService.candidateTasksForBusiness(user, GroupScope.MEMBERSHIPS_AND_SCOPE, businessKey);
+        String userId = String.valueOf(user.getUserId());
+        return tasks.stream().filter(task -> userId.equals(task.getAssignee())).findFirst()
+            .or(() -> tasks.stream().filter(task -> task.getAssignee() == null).findFirst())
+            .map(Task::getId);
     }
 
     @Override

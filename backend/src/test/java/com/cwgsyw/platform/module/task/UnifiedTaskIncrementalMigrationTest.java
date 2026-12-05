@@ -106,7 +106,8 @@ class UnifiedTaskIncrementalMigrationTest {
             .locations("classpath:db/migration")
             .validateOnMigrate(true)
             .load();
-        assertEquals(34, unifiedTaskUpgrade.migrate().migrationsExecuted);
+        // V80–V114（V114 为 YAN-132 新增的流程参与人表）
+        assertEquals(35, unifiedTaskUpgrade.migrate().migrationsExecuted);
     }
 
     @Test
@@ -140,8 +141,9 @@ class UnifiedTaskIncrementalMigrationTest {
               AND enabled
               AND NOT is_deleted
             """, Integer.class, deviceDefinitionId, deviceDefinitionVersion));
-        assertEquals(113, jdbcTemplate.queryForObject(
+        assertEquals(114, jdbcTemplate.queryForObject(
             "SELECT MAX(CAST(version AS INTEGER)) FROM flyway_schema_history", Integer.class));
+        assertTrue(tableExists("approval_participant"), "approval_participant must be created by V114");
     }
 
     @Test

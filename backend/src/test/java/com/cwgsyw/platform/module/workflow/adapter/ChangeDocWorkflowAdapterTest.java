@@ -52,13 +52,37 @@ class ChangeDocWorkflowAdapterTest {
     }
 
     @Test
-    void approvalRequiresPermissionAndTenantVisibleBusinessObject() {
-        SecurityUser approver = user(Set.of("workflow:read", "change_doc:approve"));
-        when(changeDocService.getForWorkflow("default", 41L)).thenReturn(new ChangeDoc());
+    void candidateNeedsNoGlobalApprovePermissionButDocMustBePendingInTheUsersTenant() {
+        ChangeDoc pending = new ChangeDoc();
+        pending.setStatus("pending");
+        when(changeDocService.getForWorkflow("default", 41L)).thenReturn(pending);
 
-        assertThat(adapter.canApprove("default", "41", approver)).isTrue();
-        assertThat(adapter.canApprove("other-tenant", "41", approver)).isFalse();
-        assertThat(adapter.canApprove("default", "41", user(Set.of("workflow:read")))).isFalse();
+        // 是否是候选人由流程运行时校验；适配器不再要求全局 change_doc:approve（YAN-132）
+        assertThat(adapter.canApprove("default", "41", user(Set.of("change_doc:read")))).isTrue();
+        // 单据不属于用户所在租户
+        assertThat(adapter.canApprove("other-tenant", "41", user(Set.of("change_doc:approve")))).isFalse();
+        assertThat(adapter.canApprove("default", "41", null)).isFalse();
+
+        pending.setStatus("approved");
+        assertThat(adapter.canApprove("default", "41", user(Set.of("change_doc:approve")))).isFalse();
+    }
+
+    @Test
+    void configuredExtraPermissionIsStillEnforced() {
+        org.springframework.test.util.ReflectionTestUtils.setField(adapter, "extraApprovePermission", "change_doc:approve");
+        ChangeDoc pending = new ChangeDoc();
+        pending.setStatus("pending");
+        when(changeDocService.getForWorkflow("default", 41L)).thenReturn(pending);
+
+        assertThat(adapter.canApprove("default", "41", user(Set.of("change_doc:read")))).isFalse();
+        assertThat(adapter.canApprove("default", "41", user(Set.of("change_doc:approve")))).isTrue();
+    }
+
+    @Test
+    void summaryIsHiddenFromViewerOfAnotherTenant() {
+        var summary = adapter.buildSummary("other-tenant", "41", user(Set.of("change_doc:read")));
+        assertThat(summary.isAvailable()).isFalse();
+        verify(changeDocService, never()).getForWorkflow("other-tenant", 41L);
     }
 
     private SecurityUser user(Set<String> permissions) {

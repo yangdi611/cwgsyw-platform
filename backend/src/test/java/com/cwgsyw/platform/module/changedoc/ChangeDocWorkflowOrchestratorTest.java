@@ -6,6 +6,8 @@ import com.cwgsyw.platform.module.workflow.binding.ProcessBindingService;
 import com.cwgsyw.platform.module.workflow.binding.WorkflowProcessBinding;
 import com.cwgsyw.platform.module.workflow.runtime.WorkflowRuntimeFacade;
 import com.cwgsyw.platform.module.workflow.runtime.WorkflowStartCommand;
+import com.cwgsyw.platform.module.workflow.runtime.WorkflowTaskCompleteCommand;
+import com.cwgsyw.platform.common.BusinessException;
 import com.cwgsyw.platform.security.SecurityUser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -16,6 +18,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,6 +37,7 @@ class ChangeDocWorkflowOrchestratorTest {
     @Mock ProcessBindingService bindingService;
     @Mock WorkflowRuntimeFacade workflowRuntimeFacade;
     @Mock NotificationMapper notificationMapper;
+    @Mock ChangeDocAccessPolicy accessPolicy;
 
     @InjectMocks ChangeDocWorkflowOrchestrator orchestrator;
 
@@ -93,33 +97,105 @@ class ChangeDocWorkflowOrchestratorTest {
     }
 
     @Test
-    void directApprovalCannotBypassRunningUnifiedWorkflow() {
-        SecurityUser user = user();
-        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "45"))
-            .thenReturn(true);
+    void candidateApprovesRunningWorkflowWithoutGlobalApprovePermission() {
+        SecurityUser candidate = groupUser(Set.of("change_doc:read"));
+        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "45")).thenReturn(true);
+        when(workflowRuntimeFacade.findCandidateTaskId(candidate, "change_doc", "45")).thenReturn(Optional.of("task-45"));
+        when(changeDocService.get(candidate, 45L, false)).thenReturn(doc("pending"));
 
-        assertThatThrownBy(() -> orchestrator.approve(user, 45L, "ok", true))
-            .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("待办中心审批");
-        InOrder order = inOrder(changeDocService, workflowRuntimeFacade);
-        order.verify(changeDocService).lockPendingForWorkflowDecision(user, 45L);
-        order.verify(workflowRuntimeFacade).hasRunningBusinessProcess("default", "change_doc", "45");
+        orchestrator.approve(candidate, 45L, "同意", true);
+
+        verify(accessPolicy).requireViewable(candidate, 45L, false);
+        ArgumentCaptor<WorkflowTaskCompleteCommand> command = ArgumentCaptor.forClass(WorkflowTaskCompleteCommand.class);
+        verify(workflowRuntimeFacade).completeTask(command.capture());
+        assertThat(command.getValue()).extracting(WorkflowTaskCompleteCommand::getTenantId,
+                WorkflowTaskCompleteCommand::getTaskId, WorkflowTaskCompleteCommand::getOperatorId,
+                WorkflowTaskCompleteCommand::isApproved, WorkflowTaskCompleteCommand::getComment)
+            .containsExactly("default", "task-45", 8L, true, "同意");
+        verify(changeDocService, never()).lockPendingForWorkflowDecision(any(), any());
         verify(changeDocService, never()).approve(any(), any(), any(), anyBoolean());
     }
 
     @Test
-    void legacyApprovalLocksDocumentBeforeCheckingUnifiedWorkflow() {
-        SecurityUser user = user();
-        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "47"))
-            .thenReturn(false);
-        when(changeDocService.approve(user, 47L, "ok", true)).thenReturn(doc("approved"));
+    void nonCandidateCannotApproveRunningWorkflow() {
+        SecurityUser member = groupUser(Set.of("change_doc:read", "change_doc:approve"));
+        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "45")).thenReturn(true);
+        when(workflowRuntimeFacade.findCandidateTaskId(member, "change_doc", "45")).thenReturn(Optional.empty());
 
-        orchestrator.approve(user, 47L, "ok", true);
+        assertThatThrownBy(() -> orchestrator.approve(member, 45L, "同意", true))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(error -> assertThat(((BusinessException) error).getErrorCode()).isEqualTo("CHANGE_DOC_NOT_APPROVER"));
+        verify(workflowRuntimeFacade, never()).completeTask(any());
+    }
+
+    @Test
+    void rejectingInWorkflowRequiresComment() {
+        SecurityUser candidate = groupUser(Set.of("change_doc:read"));
+        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "45")).thenReturn(true);
+
+        assertThatThrownBy(() -> orchestrator.approve(candidate, 45L, "  ", false))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(error -> assertThat(((BusinessException) error).getErrorCode()).isEqualTo("CHANGE_DOC_COMMENT_REQUIRED"));
+        verify(workflowRuntimeFacade, never()).completeTask(any());
+    }
+
+    @Test
+    void directApprovalStillRequiresGlobalApprovePermission() {
+        SecurityUser member = groupUser(Set.of("change_doc:read"));
+        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "47")).thenReturn(false);
+
+        assertThatThrownBy(() -> orchestrator.approve(member, 47L, "ok", true))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(error -> assertThat(((BusinessException) error).getErrorCode()).isEqualTo("CHANGE_DOC_APPROVE_DENIED"));
+        verify(changeDocService, never()).lockPendingForWorkflowDecision(any(), any());
+        verify(changeDocService, never()).approve(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void legacyApprovalLocksDocumentAndRechecksUnifiedWorkflow() {
+        SecurityUser approver = groupUser(Set.of("change_doc:approve"));
+        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "47")).thenReturn(false);
+        when(changeDocService.approve(approver, 47L, "ok", true)).thenReturn(doc("approved"));
+
+        orchestrator.approve(approver, 47L, "ok", true);
 
         InOrder order = inOrder(changeDocService, workflowRuntimeFacade);
-        order.verify(changeDocService).lockPendingForWorkflowDecision(user, 47L);
         order.verify(workflowRuntimeFacade).hasRunningBusinessProcess("default", "change_doc", "47");
-        order.verify(changeDocService).approve(user, 47L, "ok", true);
+        order.verify(changeDocService).lockPendingForWorkflowDecision(approver, 47L);
+        order.verify(workflowRuntimeFacade).hasRunningBusinessProcess("default", "change_doc", "47");
+        order.verify(changeDocService).approve(approver, 47L, "ok", true);
+        verify(workflowRuntimeFacade, never()).completeTask(any());
+    }
+
+    @Test
+    void workflowStartedWhileLockingCannotBeApprovedDirectly() {
+        SecurityUser approver = groupUser(Set.of("change_doc:approve"));
+        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "47")).thenReturn(false, true);
+
+        assertThatThrownBy(() -> orchestrator.approve(approver, 47L, "ok", true))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("当前审批人");
+        verify(changeDocService, never()).approve(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void canApproveFollowsWorkflowCandidateOrLegacyPermission() {
+        SecurityUser candidate = groupUser(Set.of("change_doc:read"));
+        ChangeDocVO pending = doc("pending");
+        pending.setId(45L);
+        when(workflowRuntimeFacade.hasRunningBusinessProcess("default", "change_doc", "45")).thenReturn(true, false, false);
+        when(workflowRuntimeFacade.findCandidateTaskId(candidate, "change_doc", "45")).thenReturn(Optional.of("task-45"));
+        assertThat(orchestrator.canApprove(candidate, pending)).isTrue();
+
+        // 未进入流程：需要全局审批权限，并且满足编辑规则
+        assertThat(orchestrator.canApprove(candidate, pending)).isFalse();
+        SecurityUser approver = groupUser(Set.of("change_doc:approve"));
+        when(accessPolicy.canEdit(approver, 45L)).thenReturn(true);
+        assertThat(orchestrator.canApprove(approver, pending)).isTrue();
+
+        ChangeDocVO approved = doc("approved");
+        approved.setId(45L);
+        assertThat(orchestrator.canApprove(approver, approved)).isFalse();
     }
 
     @Test
@@ -144,6 +220,11 @@ class ChangeDocWorkflowOrchestratorTest {
         ChangeDocVO doc = new ChangeDocVO();
         doc.setStatus(status);
         return doc;
+    }
+
+    /** 普通组成员（非管理员范围），用于验证“流程候选人不需要全局审批权限”。 */
+    private SecurityUser groupUser(Set<String> permissions) {
+        return new SecurityUser(8L, "security-member", "", "default", 3L, "group", permissions);
     }
 
     private SecurityUser user() {
