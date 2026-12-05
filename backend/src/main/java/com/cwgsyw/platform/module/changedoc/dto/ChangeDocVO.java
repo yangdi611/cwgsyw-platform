@@ -18,6 +18,8 @@ public class ChangeDocVO {
     private Long approverId;
     private String approverName;
     private String approverComment;
+    /** 当前用户能否审批（仅详情接口计算；列表中为空） */
+    private Boolean canApprove;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

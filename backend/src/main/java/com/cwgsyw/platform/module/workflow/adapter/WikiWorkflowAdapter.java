@@ -12,6 +12,7 @@ import com.cwgsyw.platform.module.workflow.event.WorkflowCompletedEvent;
 import com.cwgsyw.platform.security.SecurityUser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,12 +32,16 @@ import java.util.Map;
 public class WikiWorkflowAdapter implements BusinessWorkflowAdapter {
 
     public static final String BUSINESS_TYPE = "wiki_page";
-    private static final String APPROVE_PERM = "wiki:publish";
+    private static final String REVIEW_STATUS = "review";
 
     private final WikiPageMapper pageMapper;
     private final UserMapper userMapper;
     private final NotificationService notificationService;
     private final AuditLogMapper auditLogMapper;
+
+    /** 流程审批的附加权限，默认不要求：是否能审批由流程候选人决定（YAN-132）。配置为 wiki:publish 可恢复旧规则。 */
+    @Value("${approval.extra-permission.wiki:}")
+    private String extraApprovePermission;
 
     @Override
     public String businessType() {
@@ -57,8 +62,8 @@ public class WikiWorkflowAdapter implements BusinessWorkflowAdapter {
 
     @Override
     public BusinessWorkflowSummary buildSummary(String tenantId, String businessId, SecurityUser viewer) {
-        WikiPage page = pageMapper.selectById(Long.valueOf(businessId));
-        if (page == null || Boolean.TRUE.equals(page.getIsDeleted()) || !tenantId.equals(page.getTenantId())) {
+        WikiPage page = ApprovalChecks.sameTenant(tenantId, viewer) ? findInTenant(tenantId, businessId) : null;
+        if (page == null) {
             return BusinessWorkflowSummary.builder().available(false).build();
         }
         String submitterName = null;
@@ -79,14 +84,31 @@ public class WikiWorkflowAdapter implements BusinessWorkflowAdapter {
 
     @Override
     public boolean canApprove(String tenantId, String businessId, SecurityUser user) {
-        return user != null && user.getPermissions() != null
-            && user.getPermissions().contains(APPROVE_PERM);
+        // 候选人由流程运行时校验；这里只确认页面属于用户租户、处于审核中，以及可选的附加权限
+        if (!ApprovalChecks.sameTenant(tenantId, user)) return false;
+        if (!ApprovalChecks.hasExtraPermission(user, extraApprovePermission)) return false;
+        WikiPage page = findInTenant(tenantId, businessId);
+        return page != null && REVIEW_STATUS.equals(page.getStatus());
+    }
+
+    private WikiPage findInTenant(String tenantId, String businessId) {
+        Long pageId;
+        try {
+            pageId = Long.valueOf(businessId);
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+        WikiPage page = pageMapper.selectById(pageId);
+        if (page == null || Boolean.TRUE.equals(page.getIsDeleted()) || !tenantId.equals(page.getTenantId())) {
+            return null;
+        }
+        return page;
     }
 
     @Override
     public boolean canSubmit(String tenantId, String businessId, SecurityUser user) {
-        WikiPage page = pageMapper.selectById(Long.valueOf(businessId));
-        if (page == null || Boolean.TRUE.equals(page.getIsDeleted())) return false;
+        WikiPage page = ApprovalChecks.sameTenant(tenantId, user) ? findInTenant(tenantId, businessId) : null;
+        if (page == null) return false;
         return user != null && user.getPermissions() != null
             && user.getPermissions().contains("wiki:update");
     }

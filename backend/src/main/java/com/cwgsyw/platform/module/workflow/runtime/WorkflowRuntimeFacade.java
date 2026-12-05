@@ -52,4 +52,10 @@ public interface WorkflowRuntimeFacade {
 
     /** 用户是否是任务的处理人或候选人，判定规则与审批时相同（不含业务权限）。 */
     boolean isTaskCandidate(String taskId, SecurityUser user);
+
+    /**
+     * 当前用户在该单据上可以处理的运行中任务（本人已认领的优先，其次是候选任务），限本租户。
+     * 没有时返回空；不校验业务状态，业务状态由 {@link #completeTask} 经适配器校验。
+     */
+    java.util.Optional<String> findCandidateTaskId(SecurityUser user, String businessType, String businessId);
 }

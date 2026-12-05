@@ -79,12 +79,13 @@ export function DocActionBar({
         </>
       ) : null}
 
-      {isPending && hasPermission('change_doc', 'approve') ? (
+      {/* canApprove 由后端按“流程候选人 + 单据状态”计算；旧接口没有该字段时退回全局审批权限 */}
+      {isPending && (doc.canApprove ?? hasPermission('change_doc', 'approve')) ? (
         <>
           <Input
             size="sm"
             aria-label="审批意见"
-            placeholder="审批意见（可选）"
+            placeholder="审批意见（拒绝时必填）"
             value={approveComment}
             onChange={(event) => onApproveCommentChange(event.target.value)}
           />

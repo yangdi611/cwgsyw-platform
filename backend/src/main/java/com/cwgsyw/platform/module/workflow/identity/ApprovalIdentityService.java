@@ -106,6 +106,40 @@ public class ApprovalIdentityService {
         return visibleInTenant(user.getTenantId(), tasks);
     }
 
+    /** 某张单据（按 businessKey）上，当前用户作为处理人或候选人的运行中任务，已按租户过滤。 */
+    public List<Task> candidateTasksForBusiness(SecurityUser user, GroupScope scope, String businessKey) {
+        if (user == null || !StringUtils.hasText(businessKey) || !isActiveUser(user.getTenantId(), user.getUserId())) {
+            return List.of();
+        }
+        List<Task> tasks = candidateQuery(taskService.createTaskQuery().processInstanceBusinessKey(businessKey),
+            String.valueOf(user.getUserId()), tokens(user, scope)).orderByTaskCreateTime().asc().list();
+        return visibleInTenant(user.getTenantId(), tasks);
+    }
+
+    /** 当前用户正在审批（是运行中任务的处理人或候选人）的该类型单据 ID，按业务映射表归属，限本租户。 */
+    public List<String> candidateBusinessIds(SecurityUser user, GroupScope scope, String businessType) {
+        if (user == null || !StringUtils.hasText(businessType)) return List.of();
+        Set<String> processInstanceIds = new LinkedHashSet<>();
+        for (Task task : pendingTasks(user, scope)) {
+            if (task.getProcessInstanceId() != null) processInstanceIds.add(task.getProcessInstanceId());
+        }
+        if (processInstanceIds.isEmpty()) return List.of();
+        List<String> ids = new ArrayList<>(processInstanceIds);
+        Set<String> businessIds = new LinkedHashSet<>();
+        for (int from = 0; from < ids.size(); from += IN_CHUNK) {
+            List<WorkflowBusinessInstance> rows = businessInstanceMapper.selectList(
+                new LambdaQueryWrapper<WorkflowBusinessInstance>()
+                    .select(WorkflowBusinessInstance::getBusinessId)
+                    .eq(WorkflowBusinessInstance::getTenantId, user.getTenantId())
+                    .eq(WorkflowBusinessInstance::getBusinessType, businessType)
+                    .in(WorkflowBusinessInstance::getProcessInstanceId,
+                        ids.subList(from, Math.min(ids.size(), from + IN_CHUNK))));
+            if (rows != null) rows.stream().map(WorkflowBusinessInstance::getBusinessId)
+                .filter(Objects::nonNull).forEach(businessIds::add);
+        }
+        return new ArrayList<>(businessIds);
+    }
+
     /** 任务属于用户所在租户，且用户是处理人、候选人或在候选组内。 */
     public boolean isCandidate(Task task, SecurityUser user, GroupScope scope) {
         if (task == null || user == null || !belongsToTenant(user.getTenantId(), task)) return false;

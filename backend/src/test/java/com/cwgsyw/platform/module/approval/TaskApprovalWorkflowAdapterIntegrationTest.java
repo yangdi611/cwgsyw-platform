@@ -14,6 +14,12 @@ import com.cwgsyw.platform.module.workflow.adapter.TaskApprovalWorkflowAdapter;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstance;
 import com.cwgsyw.platform.module.workflow.event.WorkflowBusinessInstanceMapper;
 import com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService;
+import com.cwgsyw.platform.module.workflow.participant.ApprovalParticipant;
+import com.cwgsyw.platform.module.workflow.participant.ApprovalParticipantMapper;
+import com.cwgsyw.platform.module.workflow.participant.ApprovalParticipantService;
+import com.cwgsyw.platform.module.workflow.participant.ApprovalParticipantTaskListener;
+import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
+import org.flowable.engine.impl.cfg.ProcessEngineConfigurationImpl;
 import com.cwgsyw.platform.security.SecurityUser;
 import com.cwgsyw.platform.support.OceanBaseTestSupport;
 import org.flowable.engine.ProcessEngine;
@@ -27,6 +33,7 @@ import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,9 +43,18 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
     private static String dbName;
     private static ProcessEngine processEngine;
     private static final Long TENANT_B_USER = 901L;
+    /** 参与人记录：mapper 桩把每次插入收集到这里（selectList 返回空，所以每次记录都会插入一行）。 */
+    private static final List<ApprovalParticipant> RECORDED = new CopyOnWriteArrayList<>();
+    private static final Map<Long, List<Long>> GROUP_MEMBERS = Map.of(
+        9L, List.of(303L, 304L), 11L, List.of(305L), 12L, List.of(305L, 306L));
+    private static final ApprovalParticipantService PARTICIPANTS = participantService();
 
     @BeforeAll
     static void startEngine() {
+        // 参与人服务用 MyBatis-Plus 的 lambda 条件构造查询，测试中没有 MyBatis 上下文，需要先登记实体元数据
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+            new org.apache.ibatis.builder.MapperBuilderAssistant(
+                new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""), ApprovalParticipant.class);
         dbName = OceanBaseTestSupport.createAndMigrateDatabase("it_flowable8");
         ExecutionListener completionListener = execution -> { };
         ProcessEngineConfiguration configuration =
@@ -50,6 +66,14 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
         configuration.setDatabaseSchemaUpdate(ProcessEngineConfiguration.DB_SCHEMA_UPDATE_TRUE);
         configuration.setAsyncExecutorActivate(false);
         configuration.setBeans(Map.of("workflowCompletionListener", completionListener));
+        // 与生产相同的任务创建监听：把候选人记为流程参与人
+        UserGroupMembershipMapper members = proxy(UserGroupMembershipMapper.class, (method, args) -> {
+            if ("findUserIdsByGroup".equals(method)) return GROUP_MEMBERS.getOrDefault((Long) args[1], List.of());
+            return defaultValue(methodReturnType(method, UserGroupMembershipMapper.class));
+        });
+        ((ProcessEngineConfigurationImpl) configuration).setTypedEventListeners(Map.of(
+            FlowableEngineEventType.TASK_CREATED.name(),
+            List.of(new ApprovalParticipantTaskListener(PARTICIPANTS, members))));
         processEngine = configuration.buildProcessEngine();
     }
 
@@ -73,6 +97,7 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
             .processInstanceId(mapping.getProcessInstanceId()).singleResult();
         assertThat(firstTask.getTaskDefinitionKey()).isEqualTo("first_review");
         assertThat(firstTask.getAssignee()).isEqualTo("101");
+        assertThat(recorded("tenant-a", "501", 101L, "candidate")).isTrue();
         assertThatThrownBy(() -> fixture.adapter.requirePending(user(202L, null), firstTask.getId()))
             .isInstanceOf(BusinessException.class)
             .satisfies(error -> assertThat(((BusinessException) error).getErrorCode())
@@ -80,6 +105,8 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
 
         var first = fixture.adapter.requirePending(user(101L, null), firstTask.getId());
         fixture.adapter.complete(user(101L, null), first, true, "一级通过", Map.of());
+        assertThat(recorded("tenant-a", "501", 101L, "approver")).isTrue();
+        assertThat(recorded("tenant-a", "501", 202L, "candidate")).isTrue();
         var secondTask = processEngine.getTaskService().createTaskQuery()
             .processInstanceId(mapping.getProcessInstanceId()).singleResult();
         assertThat(secondTask.getTaskDefinitionKey()).isEqualTo("second_review");
@@ -116,6 +143,9 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
             .processInstanceId(mapping.getProcessInstanceId()).singleResult();
 
         var candidate = user(303L, 9L);
+        // 候选组 group_9 在任务创建时展开为组成员，全部记为参与人
+        assertThat(recorded("tenant-a", "502", 303L, "candidate")).isTrue();
+        assertThat(recorded("tenant-a", "502", 304L, "candidate")).isTrue();
         assertThat(fixture.adapter.requirePending(candidate, task.getId()).nodeKey()).isEqualTo("group_review");
         fixture.adapter.complete(candidate, fixture.adapter.requirePending(candidate, task.getId()),
             true, "组审批通过", Map.of());
@@ -162,6 +192,9 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
         var task = processEngine.getTaskService().createTaskQuery()
             .processInstanceId(mapping.getProcessInstanceId()).singleResult();
         assertThat(task.getTenantId()).isEqualTo("tenant-b");
+        // 候选组 role_auditor 只展开为 B 租户持有该角色的用户
+        assertThat(recorded("tenant-b", "506", TENANT_B_USER, "candidate")).isTrue();
+        assertThat(RECORDED).noneMatch(row -> "506".equals(row.getBusinessId()) && !"tenant-b".equals(row.getTenantId()));
 
         // A 租户也有编码为 auditor 的角色，候选组 token 同为 role_auditor
         Fixture tenantA = fixture(List.of(), List.of(71L), List.of(role(71L, "tenant-a", "auditor")));
@@ -184,6 +217,27 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
             true, "B 租户通过", Map.of());
         assertThat(processEngine.getRuntimeService().createProcessInstanceQuery()
             .processInstanceId(mapping.getProcessInstanceId()).count()).isZero();
+    }
+
+    private static boolean recorded(String tenantId, String businessId, Long userId, String role) {
+        return RECORDED.stream().anyMatch(row -> tenantId.equals(row.getTenantId())
+            && "task_submission".equals(row.getBusinessType()) && businessId.equals(row.getBusinessId())
+            && userId.equals(row.getUserId()) && row.getRoles().contains('"' + role + '"'));
+    }
+
+    private static ApprovalParticipantService participantService() {
+        ApprovalParticipantMapper mapper = proxy(ApprovalParticipantMapper.class, (method, args) -> {
+            if ("insert".equals(method)) {
+                RECORDED.add((ApprovalParticipant) args[0]);
+                return 1;
+            }
+            if ("selectList".equals(method)) return List.of();
+            if ("findUserIdsByRoleCode".equals(method)) {
+                return "tenant-b".equals(args[0]) && "auditor".equals(args[1]) ? List.of(TENANT_B_USER) : List.of();
+            }
+            return defaultValue(methodReturnType(method, ApprovalParticipantMapper.class));
+        });
+        return new ApprovalParticipantService(mapper);
     }
 
     private static void assertNotFound(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
@@ -229,7 +283,7 @@ class TaskApprovalWorkflowAdapterIntegrationTest {
             businessMapper, membershipMapper, null, userMapper, rbacService, roleMapper);
         TaskApprovalWorkflowAdapter adapter = new TaskApprovalWorkflowAdapter(
             processEngine.getRepositoryService(), processEngine.getRuntimeService(), processEngine.getTaskService(),
-            businessMapper, identityService);
+            businessMapper, identityService, PARTICIPANTS);
         return new Fixture(adapter);
     }
 

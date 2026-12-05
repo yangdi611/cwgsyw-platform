@@ -60,7 +60,7 @@ public class ChangeDocService {
     private final TableFieldSupport tableFieldSupport;
     private final ChangeDocLinkService changeDocLinkService;
     private final NotificationService notificationService;
-    private final com.cwgsyw.platform.module.workflow.identity.ApprovalIdentityService approvalIdentityService;
+    private final ChangeDocAccessPolicy accessPolicy;
 
     // daily counter: key = "tenantId:yyyyMMdd"
     private final ConcurrentHashMap<String, AtomicInteger> dailyCounters = new ConcurrentHashMap<>();
@@ -142,58 +142,6 @@ public class ChangeDocService {
         }
     }
 
-    private ChangeDoc requireAccessibleDoc(SecurityUser user, Long id) {
-        ChangeDoc doc = changeDocMapper.selectById(id);
-        if (doc == null || !user.getTenantId().equals(doc.getTenantId()) || !canAccess(user, doc)) {
-            throw new BusinessException(404, "RESOURCE_NOT_FOUND", "变更文档不存在");
-        }
-        return doc;
-    }
-
-    private boolean canAccess(SecurityUser user, ChangeDoc doc) {
-        if ("tenant".equals(user.getGroupScope()) || "platform".equals(user.getGroupScope())) {
-            return true;
-        }
-        if (doc.getApplicantId() == null) {
-            return false;
-        }
-        if (doc.getApplicantId().equals(user.getUserId())) {
-            return true;
-        }
-        if (!"group".equals(user.getGroupScope()) || user.getGroupId() == null) {
-            return false;
-        }
-        User applicant = userMapper.selectById(doc.getApplicantId());
-        if (applicant == null || !user.getTenantId().equals(applicant.getTenantId())
-                || !user.getGroupId().equals(applicant.getGroupId())) {
-            return false;
-        }
-        return approvalIdentityService.isGroupLeader(user.getTenantId(), user.getUserId(), user.getGroupId());
-    }
-
-    private LambdaQueryWrapper<ChangeDoc> applyAccessScope(LambdaQueryWrapper<ChangeDoc> query, SecurityUser user) {
-        if ("tenant".equals(user.getGroupScope()) || "platform".equals(user.getGroupScope())) {
-            return query;
-        }
-        if (isGroupLeader(user)) {
-            List<Long> groupMemberIds = userMapper.selectList(new LambdaQueryWrapper<User>()
-                            .eq(User::getTenantId, user.getTenantId())
-                            .eq(User::getGroupId, user.getGroupId()))
-                    .stream().map(User::getId).collect(Collectors.toList());
-            if (groupMemberIds.isEmpty()) {
-                return query.apply("1 = 0");
-            }
-            return query.in(ChangeDoc::getApplicantId, groupMemberIds);
-        }
-        return query.eq(ChangeDoc::getApplicantId, user.getUserId());
-    }
-
-    private boolean isGroupLeader(SecurityUser user) {
-        if (!"group".equals(user.getGroupScope()) || user.getGroupId() == null) {
-            return false;
-        }
-        return approvalIdentityService.isGroupLeader(user.getTenantId(), user.getUserId(), user.getGroupId());
-    }
 
     /** 将 fieldsData 中的普通字段值格式化为字符串；表格数组/对象值返回空字符串。 */
     private String stringOf(Object v) {
@@ -289,7 +237,7 @@ public class ChangeDocService {
     public ChangeDocVO update(SecurityUser user, Long id, UpdateChangeDocRequest req) {
         String tenantId = user.getTenantId();
         Long operatorId = user.getUserId();
-        ChangeDoc doc = requireAccessibleDoc(user, id);
+        ChangeDoc doc = accessPolicy.requireEditable(user, id);
         boolean isDraft = "draft".equals(doc.getStatus());
         boolean isPlanPending = "plan_pending".equals(doc.getStatus());
         boolean isApproved = "approved".equals(doc.getStatus());
@@ -353,7 +301,7 @@ public class ChangeDocService {
     public ChangeDocVO submit(SecurityUser user, Long id) {
         String tenantId = user.getTenantId();
         Long operatorId = user.getUserId();
-        requireAccessibleDoc(user, id);
+        accessPolicy.requireEditable(user, id);
         ChangeDoc doc = changeDocMapper.selectForUpdate(tenantId, id);
         if (doc == null) throw new IllegalArgumentException("变更文档不存在");
         if (!"draft".equals(doc.getStatus())) {
@@ -386,7 +334,7 @@ public class ChangeDocService {
     public ChangeDocVO submitPlan(SecurityUser user, Long id) {
         String tenantId = user.getTenantId();
         Long operatorId = user.getUserId();
-        requireAccessibleDoc(user, id);
+        accessPolicy.requireEditable(user, id);
         ChangeDoc doc = changeDocMapper.selectForUpdate(tenantId, id);
         if (doc == null) throw new IllegalArgumentException("变更文档不存在");
         if (!"plan_pending".equals(doc.getStatus())) {
@@ -415,7 +363,7 @@ public class ChangeDocService {
     public ChangeDocVO approve(SecurityUser user, Long id, String comment, boolean approved) {
         String tenantId = user.getTenantId();
         Long approverId = user.getUserId();
-        requireAccessibleDoc(user, id);
+        accessPolicy.requireEditable(user, id);
         ChangeDoc doc = changeDocMapper.selectForUpdate(tenantId, id);
         if (doc == null) throw new IllegalArgumentException("变更文档不存在");
         if (!"pending".equals(doc.getStatus())) {
@@ -445,7 +393,7 @@ public class ChangeDocService {
     }
 
     public void lockPendingForWorkflowDecision(SecurityUser user, Long id) {
-        requireAccessibleDoc(user, id);
+        accessPolicy.requireEditable(user, id);
         ChangeDoc doc = changeDocMapper.selectForUpdate(user.getTenantId(), id);
         if (doc == null) throw new IllegalArgumentException("变更文档不存在");
         if (!"pending".equals(doc.getStatus())) {
@@ -566,7 +514,7 @@ public class ChangeDocService {
     public String generateAiContent(SecurityUser user, Long id, AiGenerateRequest req) {
         String tenantId = user.getTenantId();
         Long operatorId = user.getUserId();
-        ChangeDoc doc = requireAccessibleDoc(user, id);
+        ChangeDoc doc = accessPolicy.requireEditable(user, id);
 
         Map<String, Object> fd = doc.getFieldsData() != null ? doc.getFieldsData() : Map.of();
 
@@ -600,7 +548,7 @@ public class ChangeDocService {
                 .and(w -> w.like(ChangeDoc::getTitle, keyword).or().like(ChangeDoc::getChangeNo, keyword))
                 .orderByDesc(ChangeDoc::getCreatedAt)
                 .last("LIMIT " + limit);
-        List<ChangeDoc> docs = changeDocMapper.selectList(applyAccessScope(query, user));
+        List<ChangeDoc> docs = changeDocMapper.selectList(accessPolicy.applyListScope(query, user));
         return docs.stream().map(this::toVO).collect(Collectors.toList());
     }
 
@@ -611,7 +559,7 @@ public class ChangeDocService {
         LambdaQueryWrapper<ChangeDoc> wrapper = new LambdaQueryWrapper<ChangeDoc>()
                 .eq(ChangeDoc::getTenantId, tenantId)
                 .orderByDesc(ChangeDoc::getCreatedAt);
-        applyAccessScope(wrapper, user);
+        accessPolicy.applyListScope(wrapper, user);
 
         if (StringUtils.hasText(status)) {
             wrapper.eq(ChangeDoc::getStatus, status);
@@ -656,7 +604,7 @@ public class ChangeDocService {
     }
 
     public List<ChangeDocSnapshot> listSnapshots(SecurityUser user, Long id) {
-        ChangeDoc doc = requireAccessibleDoc(user, id);
+        ChangeDoc doc = accessPolicy.requireViewable(user, id, false);
         return changeDocSnapshotMapper.selectList(
                 new LambdaQueryWrapper<ChangeDocSnapshot>()
                         .eq(ChangeDocSnapshot::getChangeDocId, id)
@@ -664,7 +612,12 @@ public class ChangeDocService {
     }
 
     public ChangeDocVO get(SecurityUser user, Long id) {
-        ChangeDoc doc = requireAccessibleDoc(user, id);
+        return get(user, id, true);
+    }
+
+    /** @param auditParticipantView 仅凭参与身份查看时是否写审计；审批动作后回读单据时不重复记录查看 */
+    public ChangeDocVO get(SecurityUser user, Long id, boolean auditParticipantView) {
+        ChangeDoc doc = accessPolicy.requireViewable(user, id, auditParticipantView);
         ChangeDocVO vo = toVO(doc);
         // Enrich with dual field configs from templates
         if (doc.getApplicationTemplateId() != null) {
@@ -708,7 +661,7 @@ public class ChangeDocService {
     public void delete(SecurityUser user, Long id) {
         String tenantId = user.getTenantId();
         Long operatorId = user.getUserId();
-        ChangeDoc doc = requireAccessibleDoc(user, id);
+        ChangeDoc doc = accessPolicy.requireEditable(user, id);
         if (!"draft".equals(doc.getStatus())) {
             throw new IllegalStateException("只有草稿状态的文档可以删除");
         }
@@ -730,7 +683,7 @@ public class ChangeDocService {
         if (!StringUtils.hasText(remediationRunId)) {
             throw new IllegalArgumentException("缺少 remediationRunId");
         }
-        ChangeDoc doc = requireAccessibleDoc(user, id);
+        ChangeDoc doc = accessPolicy.requireEditable(user, id);
         if ("approved".equals(doc.getStatus())) {
             throw new IllegalStateException("已审批归档文档不支持 remediation 清理");
         }
@@ -757,7 +710,7 @@ public class ChangeDocService {
         if (!StringUtils.hasText(remediationRunId)) {
             throw new IllegalArgumentException("缺少 remediationRunId");
         }
-        ChangeDoc doc = requireAccessibleDoc(user, id);
+        ChangeDoc doc = accessPolicy.requireEditable(user, id);
         if ("approved".equals(doc.getStatus())) {
             throw new IllegalStateException("已审批归档文档不支持 remediation 清理");
         }
@@ -801,7 +754,7 @@ public class ChangeDocService {
 
     public List<com.cwgsyw.platform.module.changedoc.dto.LinkedCiInstanceVO> listCiLinks(SecurityUser user, Long changeDocId) {
         String tenantId = user.getTenantId();
-        requireAccessibleDoc(user, changeDocId);
+        accessPolicy.requireViewable(user, changeDocId, false);
 
         List<com.cwgsyw.platform.module.changedoc.entity.ChangeDocCiLink> links = changeDocCiLinkMapper.selectList(
                 new LambdaQueryWrapper<com.cwgsyw.platform.module.changedoc.entity.ChangeDocCiLink>()
@@ -854,7 +807,7 @@ public class ChangeDocService {
                            List<com.cwgsyw.platform.module.changedoc.dto.AddCiLinkRequest.Item> items) {
         String tenantId = user.getTenantId();
         Long operatorId = user.getUserId();
-        requireAccessibleDoc(user, changeDocId);
+        accessPolicy.requireEditable(user, changeDocId);
         if (items == null || items.isEmpty()) return;
 
         LocalDateTime now = LocalDateTime.now();
@@ -887,7 +840,7 @@ public class ChangeDocService {
     public void removeCiLink(SecurityUser user, Long changeDocId, Long instanceId) {
         String tenantId = user.getTenantId();
         Long operatorId = user.getUserId();
-        requireAccessibleDoc(user, changeDocId);
+        accessPolicy.requireEditable(user, changeDocId);
         changeDocCiLinkMapper.delete(
                 new LambdaQueryWrapper<com.cwgsyw.platform.module.changedoc.entity.ChangeDocCiLink>()
                         .eq(com.cwgsyw.platform.module.changedoc.entity.ChangeDocCiLink::getChangeDocId, changeDocId)

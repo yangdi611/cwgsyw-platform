@@ -8,6 +8,7 @@ import com.cwgsyw.platform.module.workflow.event.WorkflowCompletedEvent;
 import com.cwgsyw.platform.security.SecurityUser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -30,6 +31,10 @@ public class ChangeDocWorkflowAdapter implements BusinessWorkflowAdapter {
     private final ChangeDocService changeDocService;
     private final UserMapper userMapper;
 
+    /** 流程审批的附加权限，默认不要求：是否能审批由流程候选人决定（YAN-132）。配置为 change_doc:approve 可恢复旧规则。 */
+    @Value("${approval.extra-permission.change-doc:}")
+    private String extraApprovePermission;
+
     @Override
     public String businessType() {
         return BUSINESS_TYPE;
@@ -48,7 +53,7 @@ public class ChangeDocWorkflowAdapter implements BusinessWorkflowAdapter {
 
     @Override
     public BusinessWorkflowSummary buildSummary(String tenantId, String businessId, SecurityUser viewer) {
-        if (viewer == null || !viewer.getPermissions().contains("change_doc:read")) {
+        if (!ApprovalChecks.sameTenant(tenantId, viewer) || !viewer.getPermissions().contains("change_doc:read")) {
             return BusinessWorkflowSummary.builder()
                 .available(false).businessType(BUSINESS_TYPE).businessId(businessId).build();
         }
@@ -75,9 +80,11 @@ public class ChangeDocWorkflowAdapter implements BusinessWorkflowAdapter {
 
     @Override
     public boolean canApprove(String tenantId, String businessId, SecurityUser user) {
-        if (user == null) return false;
-        if (!user.getPermissions().contains("change_doc:approve")) return false;
-        return changeDocService.getForWorkflow(tenantId, safeLong(businessId)) != null;
+        // 候选人由流程运行时校验；这里只确认单据属于用户租户、处于待审批状态，以及可选的附加权限
+        if (!ApprovalChecks.sameTenant(tenantId, user)) return false;
+        if (!ApprovalChecks.hasExtraPermission(user, extraApprovePermission)) return false;
+        ChangeDoc doc = changeDocService.getForWorkflow(tenantId, safeLong(businessId));
+        return doc != null && "pending".equals(doc.getStatus());
     }
 
     @Override

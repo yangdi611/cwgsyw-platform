@@ -51,7 +51,7 @@ public class SosCmdbWorkflowAdapter implements BusinessWorkflowAdapter {
 
     @Override
     public BusinessWorkflowSummary buildSummary(String tenantId, String businessId, SecurityUser viewer) {
-        SosCmdbRequest request = find(tenantId, businessId);
+        SosCmdbRequest request = ApprovalChecks.sameTenant(tenantId, viewer) ? find(tenantId, businessId) : null;
         if (request == null) {
             return BusinessWorkflowSummary.builder().available(false).build();
         }
@@ -74,14 +74,18 @@ public class SosCmdbWorkflowAdapter implements BusinessWorkflowAdapter {
             .build();
     }
 
-    /** 审批通过就会写 CMDB，所以审批人还要有对应的 CMDB 写权限。 */
+    /**
+     * 审批通过就会以审批人身份写 CMDB，所以除了候选人身份，审批人还要有入库审批权限和对应的 CMDB 写权限
+     * （这不只是“审批权限”，YAN-132 保留）。另外要求申请属于用户租户、处于待审批状态。
+     */
     @Override
     public boolean canApprove(String tenantId, String businessId, SecurityUser user) {
-        if (user == null || user.getPermissions() == null || !user.getPermissions().contains(APPROVE_PERMISSION)) {
+        if (!ApprovalChecks.sameTenant(tenantId, user)
+                || user.getPermissions() == null || !user.getPermissions().contains(APPROVE_PERMISSION)) {
             return false;
         }
         SosCmdbRequest request = find(tenantId, businessId);
-        if (request == null) return false;
+        if (request == null || !SosCmdbRequest.STATUS_PENDING.equals(request.getStatus())) return false;
         String required = SosCmdbRequest.ACTION_CREATE.equals(request.getAction())
             ? "cmdb_instance:create" : "cmdb_instance:update";
         return user.getPermissions().contains(required);
